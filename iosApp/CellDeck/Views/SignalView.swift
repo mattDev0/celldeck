@@ -65,10 +65,32 @@ struct SignalView: View {
 
                     if store.capabilities.bandLockSupported, let bandLock = store.bandLock, !bandLock.restricted {
                         BandLockCard(state: bandLock)
+                            .id(bandLock.hash)
                     }
 
                     if store.capabilities.cellLockSupported, let cellLock = store.cellLock, !cellLock.restricted {
-                        CellLockCard(state: cellLock)
+                        CellLockCard(
+                            isNr: true,
+                            lockEnabled: cellLock.nrLockEnabled,
+                            status: cellLock.nrStatus,
+                            saved: cellLock.nrEntries.first,
+                            current: CellLockEntry(
+                                band: cellLock.currentNrBand,
+                                freq: cellLock.currentNrFreq,
+                                pci: cellLock.currentNrPci
+                            ),
+                            requiresReboot: cellLock.requiresReboot
+                        )
+                        .id("nr-\(cellLock.hash)")
+                        CellLockCard(
+                            isNr: false,
+                            lockEnabled: cellLock.lteLockEnabled,
+                            status: cellLock.lteStatus,
+                            saved: cellLock.lteEntries.first,
+                            current: CellLockEntry(band: "", freq: cellLock.currentLteFreq, pci: cellLock.currentLtePci),
+                            requiresReboot: cellLock.requiresReboot
+                        )
+                        .id("lte-\(cellLock.hash)")
                     }
                 }
                 .padding(.horizontal, 16)
@@ -157,6 +179,7 @@ private struct BandLockCard: View {
     @State private var lteEnabled: Bool
     @State private var nrSelected: Set<Int32>
     @State private var lteSelected: Set<Int32>
+    @State private var confirm = false
 
     init(state: BandLockState) {
         self.state = state
@@ -166,91 +189,182 @@ private struct BandLockCard: View {
         _lteSelected = State(initialValue: Set(state.locked4gBands.map { $0.int32Value }))
     }
 
+    private var draft: BandLockState {
+        BandLockState(
+            band4gEnabled: lteEnabled,
+            supported4gBands: state.supported4gBands,
+            locked4gBands: Set(lteSelected.map { KotlinInt(int: $0) }),
+            band5gEnabled: nrEnabled,
+            supported5gBands: state.supported5gBands,
+            locked5gBands: Set(nrSelected.map { KotlinInt(int: $0) }),
+            restricted: false
+        )
+    }
+
+    private var error: String? { InputRules.shared.bandLockError(state: draft) }
+
     var body: some View {
         DeckCard {
             Text("Band Lock").font(.headline)
             if !state.supported5gBands.isEmpty {
-                Toggle("5G NR Band Lock", isOn: $nrEnabled)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(state.supported5gBands, id: \.self) { band in
-                            let val = band.int32Value
-                            let picked = nrSelected.contains(val)
-                            Button("n\(val)") {
-                                if picked { nrSelected.remove(val) } else { nrSelected.insert(val) }
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(picked ? Color.accentColor : .secondary)
-                        }
-                    }
+                Toggle("5G NR bands", isOn: $nrEnabled)
+                if nrEnabled {
+                    BandChips(bands: state.supported5gBands, prefix: "n", selected: $nrSelected)
                 }
             }
             if !state.supported4gBands.isEmpty {
-                Toggle("4G LTE Band Lock", isOn: $lteEnabled)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(state.supported4gBands, id: \.self) { band in
-                            let val = band.int32Value
-                            let picked = lteSelected.contains(val)
-                            Button("B\(val)") {
-                                if picked { lteSelected.remove(val) } else { lteSelected.insert(val) }
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(picked ? Color.accentColor : .secondary)
-                        }
-                    }
+                Toggle("4G LTE bands", isOn: $lteEnabled)
+                if lteEnabled {
+                    BandChips(bands: state.supported4gBands, prefix: "B", selected: $lteSelected)
                 }
             }
-            Button("Apply Band Lock") {
-                let updated = BandLockState(
-                    band4gEnabled: lteEnabled,
-                    supported4gBands: state.supported4gBands,
-                    locked4gBands: Set(lteSelected.map { KotlinInt(int: $0) }),
-                    band5gEnabled: nrEnabled,
-                    supported5gBands: state.supported5gBands,
-                    locked5gBands: Set(nrSelected.map { KotlinInt(int: $0) }),
-                    restricted: false
-                )
-                store.saveBandLock(updated)
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+            Button {
+                confirm = true
+            } label: {
+                Text("Apply band lock").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .frame(maxWidth: .infinity)
-            .disabled(store.busyAction)
+            .disabled(store.busyAction || draft == state || error != nil)
+        }
+        .alert("Apply band lock?", isPresented: $confirm) {
+            Button("Apply") { store.saveBandLock(draft) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The router re-attaches to the network, so the internet drops for a few seconds.")
         }
     }
 }
 
+private struct BandChips: View {
+    let bands: [KotlinInt]
+    let prefix: String
+    @Binding var selected: Set<Int32>
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack {
+                ForEach(bands, id: \.self) { band in
+                    let val = band.int32Value
+                    let picked = selected.contains(val)
+                    Button("\(prefix)\(val)") {
+                        if picked { selected.remove(val) } else { selected.insert(val) }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(picked ? Color.accentColor : .secondary)
+                }
+            }
+        }
+    }
+}
+
+/// Locks the modem to one physical cell: 5G NR (band + ARFCN + PCI) or 4G LTE (EARFCN + PCI).
 private struct CellLockCard: View {
     @EnvironmentObject private var store: CellDeckStore
-    let state: CellLockState
+    let isNr: Bool
+    let lockEnabled: Bool
+    let status: String
+    let saved: CellLockEntry?
+    let current: CellLockEntry
+    let requiresReboot: Bool
+
     @State private var enabled: Bool
     @State private var band: String
     @State private var freq: String
     @State private var pci: String
+    @State private var confirm = false
 
-    init(state: CellLockState) {
-        self.state = state
-        _enabled = State(initialValue: state.nrLockEnabled)
-        _band = State(initialValue: state.nrEntries.first?.band ?? state.currentNrBand)
-        _freq = State(initialValue: state.nrEntries.first?.freq ?? state.currentNrFreq)
-        _pci = State(initialValue: state.nrEntries.first?.pci ?? state.currentNrPci)
+    init(
+        isNr: Bool,
+        lockEnabled: Bool,
+        status: String,
+        saved: CellLockEntry?,
+        current: CellLockEntry,
+        requiresReboot: Bool
+    ) {
+        self.isNr = isNr
+        self.lockEnabled = lockEnabled
+        self.status = status
+        self.saved = saved
+        self.current = current
+        self.requiresReboot = requiresReboot
+        let initial = saved ?? current
+        _enabled = State(initialValue: lockEnabled)
+        _band = State(initialValue: initial.band)
+        _freq = State(initialValue: initial.freq)
+        _pci = State(initialValue: initial.pci)
     }
+
+    private var entry: CellLockEntry {
+        CellLockEntry(
+            band: band.trimmingCharacters(in: .whitespaces),
+            freq: freq.trimmingCharacters(in: .whitespaces),
+            pci: pci.trimmingCharacters(in: .whitespaces)
+        )
+    }
+
+    private var error: String? {
+        InputRules.shared.cellLockError(isNr: isNr, enabled: enabled, entries: [entry])
+    }
+
+    private var changed: Bool { enabled != lockEnabled || (enabled && entry != saved) }
 
     var body: some View {
         DeckCard {
-            Toggle("5G Physical Cell Lock (\(state.nrStatus))", isOn: $enabled)
-            HStack {
-                TextField("Band", text: $band).textFieldStyle(.roundedBorder)
-                TextField("ARFCN", text: $freq).textFieldStyle(.roundedBorder)
-                TextField("PCI", text: $pci).textFieldStyle(.roundedBorder)
+            Toggle(isOn: $enabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isNr ? "5G cell lock" : "4G cell lock").font(.headline)
+                    if !status.isEmpty {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
-            Button("Apply 5G Cell Lock") {
-                let entry = CellLockEntry(band: band, freq: freq, pci: pci)
-                store.saveCellLock(isNr: true, enabled: enabled, entries: [entry])
+
+            if enabled {
+                HStack {
+                    if isNr {
+                        TextField("Band", text: $band)
+                            .textFieldStyle(.roundedBorder)
+                            .keyboardType(.numberPad)
+                    }
+                    TextField(isNr ? "ARFCN" : "EARFCN", text: $freq)
+                        .textFieldStyle(.roundedBorder)
+                        .keyboardType(.numberPad)
+                    TextField("PCI", text: $pci)
+                        .textFieldStyle(.roundedBorder)
+                        .keyboardType(.numberPad)
+                }
+                if !current.freq.isEmpty && !current.pci.isEmpty {
+                    Button("Use current cell (\(current.freq) / PCI \(current.pci))") {
+                        band = current.band
+                        freq = current.freq
+                        pci = current.pci
+                    }
+                    .font(.caption)
+                }
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+            }
+
+            Button {
+                confirm = true
+            } label: {
+                Text(enabled ? "Apply cell lock" : "Remove cell lock").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .frame(maxWidth: .infinity)
-            .disabled(store.busyAction)
+            .disabled(store.busyAction || !changed || error != nil)
+        }
+        .alert(enabled ? "Lock to this cell?" : "Remove the cell lock?", isPresented: $confirm) {
+            Button(enabled ? "Lock" : "Remove") {
+                store.saveCellLock(isNr: isNr, enabled: enabled, entries: enabled ? [entry] : [])
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The internet drops while the router re-attaches to the network."
+                + (requiresReboot ? " The router restarts to apply it." : ""))
         }
     }
 }

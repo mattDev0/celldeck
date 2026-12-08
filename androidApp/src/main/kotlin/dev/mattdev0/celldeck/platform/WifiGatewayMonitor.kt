@@ -6,6 +6,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -50,12 +51,21 @@ class WifiGatewayMonitor(
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
-        runCatching { cm.registerNetworkCallback(request, callback) }
+        try {
+            cm.registerNetworkCallback(request, callback)
+        } catch (e: RuntimeException) {
+            // Too many callbacks registered app-wide; refreshNow() still covers foreground checks.
+            Log.w("CellDeckWifi", "Wi-Fi monitoring unavailable", e)
+        }
         findCurrentWifiNetwork()?.let { updateFromNetwork(it) }
     }
 
     fun stop() {
-        runCatching { cm.unregisterNetworkCallback(callback) }
+        try {
+            cm.unregisterNetworkCallback(callback)
+        } catch (_: IllegalArgumentException) {
+            // Never registered.
+        }
     }
 
     fun refreshNow() {

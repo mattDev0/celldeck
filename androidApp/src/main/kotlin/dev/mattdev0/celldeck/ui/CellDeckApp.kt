@@ -19,14 +19,15 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.mattdev0.celldeck.domain.ConnectionStatus
+import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.ui.devices.DevicesScreen
 import dev.mattdev0.celldeck.ui.home.HomeScreen
 import dev.mattdev0.celldeck.ui.onboarding.AddRouterModalSheet
@@ -45,25 +46,25 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
 @Composable
 fun CellDeckApp(viewModel: CellDeckViewModel) {
     val repo = viewModel.repository
-    val activeProfile by repo.activeProfile.collectAsState()
-    val profiles by repo.profiles.collectAsState()
-    val status by repo.connectionStatus.collectAsState()
-    val statusMessage by repo.statusMessage.collectAsState()
-    val mismatch by repo.mismatch.collectAsState()
-    val capabilities by repo.capabilities.collectAsState()
-    val dashboard by repo.dashboard.collectAsState()
-    val signal by repo.signal.collectAsState()
-    val devices by repo.devices.collectAsState()
-    val wifi by repo.wifi.collectAsState()
-    val sms by repo.sms.collectAsState()
-    val diagnostics by repo.diagnostics.collectAsState()
-    val bandLock by repo.bandLock.collectAsState()
-    val cellLock by repo.cellLock.collectAsState()
-    val banner by repo.actionBanner.collectAsState()
+    val activeProfile by repo.activeProfile.collectAsStateWithLifecycle()
+    val profiles by repo.profiles.collectAsStateWithLifecycle()
+    val status by repo.connectionStatus.collectAsStateWithLifecycle()
+    val statusMessage by repo.statusMessage.collectAsStateWithLifecycle()
+    val mismatch by repo.mismatch.collectAsStateWithLifecycle()
+    val capabilities by repo.capabilities.collectAsStateWithLifecycle()
+    val dashboard by repo.dashboard.collectAsStateWithLifecycle()
+    val signal by repo.signal.collectAsStateWithLifecycle()
+    val devices by repo.devices.collectAsStateWithLifecycle()
+    val wifi by repo.wifi.collectAsStateWithLifecycle()
+    val sms by repo.sms.collectAsStateWithLifecycle()
+    val diagnostics by repo.diagnostics.collectAsStateWithLifecycle()
+    val bandLock by repo.bandLock.collectAsStateWithLifecycle()
+    val cellLock by repo.cellLock.collectAsStateWithLifecycle()
+    val banner by repo.actionBanner.collectAsStateWithLifecycle()
 
-    val onboarding by viewModel.onboarding.collectAsState()
-    val showAddSheet by viewModel.showAddRouterSheet.collectAsState()
-    val busyAction by viewModel.busyAction.collectAsState()
+    val onboarding by viewModel.onboarding.collectAsStateWithLifecycle()
+    val showAddSheet by viewModel.showAddRouterSheet.collectAsStateWithLifecycle()
+    val busyAction by viewModel.busyAction.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
@@ -131,15 +132,15 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
                     diagnostics = diagnostics,
                     busyAction = busyAction,
                     onRefresh = viewModel::refreshNow,
+                    onRetryLogin = viewModel::retryConnection,
+                    onEditRouter = viewModel::editActiveRouter,
                     onSelectProfile = viewModel::selectProfile,
                     onOpenAddRouter = { viewModel.openAddRouter() },
                     onAddDetectedRouter = { m -> viewModel.openAddRouter(prefillProbe = m.detectedProbe) },
                     onToggleMobileData = viewModel::toggleMobileData,
                     onSetNetworkMode = viewModel::setNetworkMode,
                     onLoadWifi = viewModel::refreshWifi,
-                    onToggleWifiBand = { cfg, enabled ->
-                        viewModel.saveWifi(cfg.copy(enabled = enabled))
-                    },
+                    onSaveWifi = { cfg -> viewModel.saveWifi(cfg) },
                     onRunQuickPing = { host -> repo.startPing(host, count = 4) },
                     onStopPing = repo::stopDiagnostic,
                     onOpenFullPingTrace = {
@@ -153,7 +154,7 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
 
                 AppTab.SIGNAL -> SignalScreen(
                     signal = signal,
-                    routerModel = activeProfile?.model ?: dev.mattdev0.celldeck.model.RouterModel.GENERIC_ZLT,
+                    routerModel = activeProfile?.model ?: RouterModel.GENERIC_ZLT,
                     capabilities = capabilities,
                     bandLock = bandLock,
                     cellLock = cellLock,
@@ -176,7 +177,6 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
                     dashboard = dashboard,
                     diagnostics = diagnostics,
                     sms = sms,
-                    wifi = wifi,
                     busyAction = busyAction,
                     onStartPing = { host, count -> repo.startPing(host, count) },
                     onStartTrace = { host -> repo.startTraceroute(host) },
@@ -186,13 +186,10 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
                     onMarkSmsRead = viewModel::markSmsRead,
                     onSendSms = viewModel::sendSms,
                     onDeleteSms = viewModel::deleteSms,
-                    onRefreshWifi = viewModel::refreshWifi,
-                    onSaveWifi = { cfg -> viewModel.saveWifi(cfg) },
                     onSelectProfile = viewModel::selectProfile,
                     onEditProfile = { profile -> viewModel.openAddRouter(editProfile = profile) },
                     onDeleteProfile = viewModel::deleteProfile,
                     onAddRouter = { viewModel.openAddRouter() },
-                    onReboot = viewModel::rebootRouter,
                 )
             }
         }

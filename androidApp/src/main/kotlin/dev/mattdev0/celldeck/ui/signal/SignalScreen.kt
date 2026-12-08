@@ -5,17 +5,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,7 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import dev.mattdev0.celldeck.domain.InputRules
 import dev.mattdev0.celldeck.model.BandLockState
 import dev.mattdev0.celldeck.model.CellLockEntry
 import dev.mattdev0.celldeck.model.CellLockState
@@ -40,6 +43,7 @@ import dev.mattdev0.celldeck.model.RadioMetrics
 import dev.mattdev0.celldeck.model.RouterCapabilities
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.SignalState
+import dev.mattdev0.celldeck.ui.components.ConfirmDialog
 import dev.mattdev0.celldeck.ui.components.DeckCard
 import dev.mattdev0.celldeck.ui.components.MetricKeyValue
 import dev.mattdev0.celldeck.ui.components.NetworkModePickerSheet
@@ -111,7 +115,7 @@ fun SignalScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                androidx.compose.material3.FilledTonalButton(
+                FilledTonalButton(
                     onClick = { showModeSheet = true },
                     enabled = !busyAction,
                 ) {
@@ -176,7 +180,26 @@ fun SignalScreen(
 
         if (capabilities.cellLockSupported && cellLock != null && !cellLock.restricted) {
             CellLockEditorCard(
-                state = cellLock,
+                isNr = true,
+                lockEnabled = cellLock.nrLockEnabled,
+                status = cellLock.nrStatus,
+                saved = cellLock.nrEntries.firstOrNull(),
+                current = CellLockEntry(
+                    band = cellLock.currentNrBand,
+                    freq = cellLock.currentNrFreq,
+                    pci = cellLock.currentNrPci,
+                ),
+                requiresReboot = cellLock.requiresReboot,
+                busy = busyAction,
+                onSave = onSaveCellLock,
+            )
+            CellLockEditorCard(
+                isNr = false,
+                lockEnabled = cellLock.lteLockEnabled,
+                status = cellLock.lteStatus,
+                saved = cellLock.lteEntries.firstOrNull(),
+                current = CellLockEntry(freq = cellLock.currentLteFreq, pci = cellLock.currentLtePci),
+                requiresReboot = cellLock.requiresReboot,
                 busy = busyAction,
                 onSave = onSaveCellLock,
             )
@@ -297,85 +320,129 @@ private fun BandLockEditorCard(
     var nrSelected by remember(state) { mutableStateOf(state.locked5gBands) }
     var lteOn by remember(state) { mutableStateOf(state.band4gEnabled) }
     var lteSelected by remember(state) { mutableStateOf(state.locked4gBands) }
+    var confirm by remember { mutableStateOf(false) }
+
+    val draft = state.copy(
+        band5gEnabled = nrOn,
+        locked5gBands = nrSelected,
+        band4gEnabled = lteOn,
+        locked4gBands = lteSelected,
+    )
+    val error = InputRules.bandLockError(draft)
+    val changed = draft != state
 
     DeckCard {
         Text("Band Lock", style = MaterialTheme.typography.titleMedium)
 
         if (state.supported5gBands.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("5G NR Band Lock", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = nrOn, onCheckedChange = { nrOn = it })
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                state.supported5gBands.forEach { b ->
-                    val chosen = b in nrSelected
-                    FilterChip(
-                        selected = chosen,
-                        onClick = {
-                            nrSelected = if (chosen) nrSelected - b else nrSelected + b
-                        },
-                        label = { Text("n$b") },
-                    )
-                }
-            }
+            BandChips(
+                title = "5G NR bands",
+                on = nrOn,
+                onToggle = { nrOn = it },
+                bands = state.supported5gBands,
+                selected = nrSelected,
+                prefix = "n",
+                onSelectionChange = { nrSelected = it },
+            )
+        }
+        if (state.supported4gBands.isNotEmpty()) {
+            BandChips(
+                title = "4G LTE bands",
+                on = lteOn,
+                onToggle = { lteOn = it },
+                bands = state.supported4gBands,
+                selected = lteSelected,
+                prefix = "B",
+                onSelectionChange = { lteSelected = it },
+            )
         }
 
-        if (state.supported4gBands.isNotEmpty()) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("4G LTE Band Lock", style = MaterialTheme.typography.bodyMedium)
-                Switch(checked = lteOn, onCheckedChange = { lteOn = it })
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                state.supported4gBands.forEach { b ->
-                    val chosen = b in lteSelected
-                    FilterChip(
-                        selected = chosen,
-                        onClick = {
-                            lteSelected = if (chosen) lteSelected - b else lteSelected + b
-                        },
-                        label = { Text("B$b") },
-                    )
-                }
-            }
+        if (error != null) {
+            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
         Button(
-            onClick = {
-                onSave(
-                    state.copy(
-                        band5gEnabled = nrOn,
-                        locked5gBands = nrSelected,
-                        band4gEnabled = lteOn,
-                        locked4gBands = lteSelected,
-                    ),
-                )
-            },
-            enabled = !busy,
+            onClick = { confirm = true },
+            enabled = !busy && changed && error == null,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Apply Band Lock")
+            Text("Apply band lock")
+        }
+    }
+
+    if (confirm) {
+        ConfirmDialog(
+            title = "Apply band lock?",
+            message = "The router re-attaches to the network, so the internet drops for a few seconds.",
+            confirmLabel = "Apply",
+            onConfirm = {
+                confirm = false
+                onSave(draft)
+            },
+            onDismiss = { confirm = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BandChips(
+    title: String,
+    on: Boolean,
+    onToggle: (Boolean) -> Unit,
+    bands: List<Int>,
+    selected: Set<Int>,
+    prefix: String,
+    onSelectionChange: (Set<Int>) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyMedium)
+        Switch(checked = on, onCheckedChange = onToggle)
+    }
+    if (on) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            bands.forEach { band ->
+                val chosen = band in selected
+                FilterChip(
+                    selected = chosen,
+                    onClick = { onSelectionChange(if (chosen) selected - band else selected + band) },
+                    label = { Text("$prefix$band") },
+                )
+            }
         }
     }
 }
 
+/**
+ * Locks the modem to one physical cell. Used for both 5G NR (band + ARFCN + PCI)
+ * and 4G LTE (EARFCN + PCI).
+ */
 @Composable
 private fun CellLockEditorCard(
-    state: CellLockState,
+    isNr: Boolean,
+    lockEnabled: Boolean,
+    status: String,
+    saved: CellLockEntry?,
+    current: CellLockEntry,
+    requiresReboot: Boolean,
     busy: Boolean,
     onSave: (isNr: Boolean, enabled: Boolean, entries: List<CellLockEntry>) -> Unit,
 ) {
-    var nrEnabled by remember(state) { mutableStateOf(state.nrLockEnabled) }
-    var nrBand by remember(state) { mutableStateOf(state.nrEntries.firstOrNull()?.band ?: state.currentNrBand) }
-    var nrFreq by remember(state) { mutableStateOf(state.nrEntries.firstOrNull()?.freq ?: state.currentNrFreq) }
-    var nrPci by remember(state) { mutableStateOf(state.nrEntries.firstOrNull()?.pci ?: state.currentNrPci) }
+    val initial = saved ?: current
+    var enabled by remember(lockEnabled, saved, current) { mutableStateOf(lockEnabled) }
+    var band by remember(lockEnabled, saved, current) { mutableStateOf(initial.band) }
+    var freq by remember(lockEnabled, saved, current) { mutableStateOf(initial.freq) }
+    var pci by remember(lockEnabled, saved, current) { mutableStateOf(initial.pci) }
+    var confirm by remember { mutableStateOf(false) }
+
+    val entry = CellLockEntry(band = band.trim(), freq = freq.trim(), pci = pci.trim())
+    val error = InputRules.cellLockError(isNr, enabled, listOf(entry))
+    val changed = enabled != lockEnabled || (enabled && entry != saved)
+    val numberKeys = KeyboardOptions(keyboardType = KeyboardType.Number)
 
     DeckCard {
         Row(
@@ -384,52 +451,83 @@ private fun CellLockEditorCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text("5G Physical Cell Lock", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Status: ${state.nrStatus}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Text(if (isNr) "5G cell lock" else "4G cell lock", style = MaterialTheme.typography.titleMedium)
+                if (status.isNotBlank()) {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            Switch(checked = nrEnabled, onCheckedChange = { nrEnabled = it })
+            Switch(checked = enabled, onCheckedChange = { enabled = it })
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = nrBand,
-                onValueChange = { nrBand = it },
-                label = { Text("Band") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedTextField(
-                value = nrFreq,
-                onValueChange = { nrFreq = it },
-                label = { Text("ARFCN") },
-                singleLine = true,
-                modifier = Modifier.weight(1.3f),
-            )
-            OutlinedTextField(
-                value = nrPci,
-                onValueChange = { nrPci = it },
-                label = { Text("PCI") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
+        if (enabled) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isNr) {
+                    OutlinedTextField(
+                        value = band,
+                        onValueChange = { band = it },
+                        label = { Text("Band") },
+                        singleLine = true,
+                        keyboardOptions = numberKeys,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedTextField(
+                    value = freq,
+                    onValueChange = { freq = it },
+                    label = { Text(if (isNr) "ARFCN" else "EARFCN") },
+                    singleLine = true,
+                    keyboardOptions = numberKeys,
+                    modifier = Modifier.weight(1.3f),
+                )
+                OutlinedTextField(
+                    value = pci,
+                    onValueChange = { pci = it },
+                    label = { Text("PCI") },
+                    singleLine = true,
+                    keyboardOptions = numberKeys,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (current.freq.isNotBlank() && current.pci.isNotBlank()) {
+                TextButton(
+                    onClick = {
+                        band = current.band
+                        freq = current.freq
+                        pci = current.pci
+                    },
+                ) {
+                    Text("Use current cell (${current.freq} / PCI ${current.pci})")
+                }
+            }
+            if (error != null) {
+                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
         }
 
         Button(
-            onClick = {
-                onSave(
-                    true,
-                    nrEnabled,
-                    listOf(CellLockEntry(band = nrBand.trim(), freq = nrFreq.trim(), pci = nrPci.trim())),
-                )
-            },
-            enabled = !busy,
+            onClick = { confirm = true },
+            enabled = !busy && changed && error == null,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Apply 5G Cell Lock")
+            Text(if (enabled) "Apply cell lock" else "Remove cell lock")
         }
+    }
+
+    if (confirm) {
+        val restartNote = if (requiresReboot) " The router restarts to apply it." else ""
+        ConfirmDialog(
+            title = if (enabled) "Lock to this cell?" else "Remove the cell lock?",
+            message = "The internet drops while the router re-attaches to the network.$restartNote",
+            confirmLabel = if (enabled) "Lock" else "Remove",
+            onConfirm = {
+                confirm = false
+                onSave(isNr, enabled, if (enabled) listOf(entry) else emptyList())
+            },
+            onDismiss = { confirm = false },
+        )
     }
 }

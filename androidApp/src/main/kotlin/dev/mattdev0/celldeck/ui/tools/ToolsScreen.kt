@@ -1,6 +1,5 @@
 package dev.mattdev0.celldeck.ui.tools
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -9,26 +8,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MarkEmailUnread
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,8 +37,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,33 +47,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import dev.mattdev0.celldeck.domain.WifiQrFormatter
 import dev.mattdev0.celldeck.model.DashboardState
 import dev.mattdev0.celldeck.model.DiagToolMode
 import dev.mattdev0.celldeck.model.DiagnosticState
 import dev.mattdev0.celldeck.model.RouterProfile
 import dev.mattdev0.celldeck.model.SmsBoxState
 import dev.mattdev0.celldeck.model.SmsMessage
-import dev.mattdev0.celldeck.model.WifiBandConfig
-import dev.mattdev0.celldeck.model.WifiState
-import dev.mattdev0.celldeck.platform.generateQrImageBitmap
+import dev.mattdev0.celldeck.ui.components.ConfirmDialog
 import dev.mattdev0.celldeck.ui.components.DeckCard
 import dev.mattdev0.celldeck.ui.components.MetricKeyValue
 import dev.mattdev0.celldeck.ui.components.PillBadge
-import dev.mattdev0.celldeck.ui.components.RebootConfirmDialog
+import dev.mattdev0.celldeck.ui.components.formatMs
 import dev.mattdev0.celldeck.ui.theme.MonospaceOutputStyle
 
 enum class ToolsSection(val label: String) {
     PING_TRACE("Ping & Trace"),
     SMS("SMS"),
-    WIFI_QR("Wi-Fi & QR"),
     ROUTER("Router"),
 }
 
@@ -94,7 +75,6 @@ fun ToolsScreen(
     dashboard: DashboardState,
     diagnostics: DiagnosticState,
     sms: SmsBoxState,
-    wifi: WifiState,
     busyAction: Boolean,
     onStartPing: (String, Int) -> Unit,
     onStartTrace: (String) -> Unit,
@@ -104,13 +84,10 @@ fun ToolsScreen(
     onMarkSmsRead: (Int) -> Unit,
     onSendSms: (String, String, (Result<Unit>) -> Unit) -> Unit,
     onDeleteSms: (Int?, Boolean, Boolean) -> Unit,
-    onRefreshWifi: () -> Unit,
-    onSaveWifi: (WifiBandConfig) -> Unit,
     onSelectProfile: (String) -> Unit,
     onEditProfile: (RouterProfile) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onAddRouter: () -> Unit,
-    onReboot: () -> Unit,
 ) {
     var section by remember(initialSection) { mutableStateOf(initialSection) }
 
@@ -164,22 +141,14 @@ fun ToolsScreen(
                     onSend = onSendSms,
                     onDelete = onDeleteSms,
                 )
-                ToolsSection.WIFI_QR -> WifiEditorPane(
-                    wifi = wifi,
-                    busy = busyAction,
-                    onRefresh = onRefreshWifi,
-                    onSave = onSaveWifi,
-                )
                 ToolsSection.ROUTER -> RouterInfoPane(
                     activeProfile = activeProfile,
                     profiles = profiles,
                     dashboard = dashboard,
-                    busy = busyAction,
                     onSelectProfile = onSelectProfile,
                     onEditProfile = onEditProfile,
                     onDeleteProfile = onDeleteProfile,
                     onAddRouter = onAddRouter,
-                    onReboot = onReboot,
                 )
             }
         }
@@ -275,8 +244,8 @@ private fun PingTracePane(
 
     state.summary?.let { s ->
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            s.avgMs?.let { PillBadge("Avg ${String.format("%.1f", it)} ms") }
-            s.minMs?.let { PillBadge("Min ${String.format("%.1f", it)} ms") }
+            s.avgMs?.let { PillBadge("Avg ${formatMs(it)}") }
+            s.minMs?.let { PillBadge("Min ${formatMs(it)}") }
             PillBadge("${s.lossPercent}% loss")
         }
     }
@@ -475,166 +444,16 @@ private fun SmsPane(
 }
 
 @Composable
-private fun WifiEditorPane(
-    wifi: WifiState,
-    busy: Boolean,
-    onRefresh: () -> Unit,
-    onSave: (WifiBandConfig) -> Unit,
-) {
-    LaunchedEffect(Unit) {
-        onRefresh()
-    }
-
-    var selected5g by remember { mutableStateOf(true) }
-    val current = if (selected5g) wifi.band5 ?: wifi.band24 else wifi.band24 ?: wifi.band5
-    val clipboard = LocalClipboardManager.current
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = selected5g,
-                onClick = { selected5g = true },
-                label = { Text("5 GHz") },
-            )
-            FilterChip(
-                selected = !selected5g,
-                onClick = { selected5g = false },
-                label = { Text("2.4 GHz") },
-            )
-        }
-        IconButton(onClick = onRefresh) {
-            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh Wi-Fi")
-        }
-    }
-
-    if (current == null) {
-        DeckCard {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                CircularProgressIndicator()
-            }
-        }
-        return
-    }
-
-    var enabled by remember(current) { mutableStateOf(current.enabled) }
-    var ssid by remember(current) { mutableStateOf(current.ssid) }
-    var password by remember(current) { mutableStateOf(current.password) }
-    var broadcast by remember(current) { mutableStateOf(current.broadcastSsid) }
-    var showPass by remember { mutableStateOf(false) }
-
-    DeckCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                if (current.is5GHz) "5 GHz Radio" else "2.4 GHz Radio",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Switch(checked = enabled, onCheckedChange = { enabled = it })
-        }
-
-        OutlinedTextField(
-            value = ssid,
-            onValueChange = { ssid = it },
-            label = { Text("Network Name (SSID)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("Wi-Fi Password") },
-            singleLine = true,
-            visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                Row {
-                    IconButton(onClick = { showPass = !showPass }) {
-                        Icon(
-                            if (showPass) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = "Show/hide password",
-                        )
-                    }
-                    IconButton(onClick = { clipboard.setText(AnnotatedString(password)) }) {
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy password")
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Broadcast SSID", style = MaterialTheme.typography.bodyMedium)
-            Switch(checked = broadcast, onCheckedChange = { broadcast = it })
-        }
-
-        Button(
-            onClick = {
-                onSave(
-                    current.copy(
-                        enabled = enabled,
-                        ssid = ssid.trim(),
-                        password = password,
-                        broadcastSsid = broadcast,
-                    ),
-                )
-            },
-            enabled = !busy && ssid.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Save Wi-Fi Settings", fontWeight = FontWeight.SemiBold)
-        }
-    }
-
-    val qrBitmap = remember(ssid, password, current.authType) {
-        generateQrImageBitmap(
-            WifiQrFormatter.format(current.copy(ssid = ssid, password = password)),
-            sizePx = 420,
-        )
-    }
-    if (qrBitmap != null) {
-        DeckCard {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Scan to Join Wi-Fi", style = MaterialTheme.typography.titleMedium)
-                Surface(shape = RoundedCornerShape(12.dp), color = Color.White) {
-                    Image(
-                        bitmap = qrBitmap,
-                        contentDescription = "Wi-Fi QR Code",
-                        modifier = Modifier.size(180.dp).padding(10.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun RouterInfoPane(
     activeProfile: RouterProfile?,
     profiles: List<RouterProfile>,
     dashboard: DashboardState,
-    busy: Boolean,
     onSelectProfile: (String) -> Unit,
     onEditProfile: (RouterProfile) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onAddRouter: () -> Unit,
-    onReboot: () -> Unit,
 ) {
-    var showRebootConfirm by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<RouterProfile?>(null) }
 
     DeckCard {
         Row(
@@ -677,7 +496,7 @@ private fun RouterInfoPane(
                     Icon(Icons.Rounded.Edit, contentDescription = "Edit router")
                 }
                 if (profiles.size > 1) {
-                    IconButton(onClick = { onDeleteProfile(p.id) }) {
+                    IconButton(onClick = { pendingDelete = p }) {
                         Icon(
                             Icons.Rounded.Delete,
                             contentDescription = "Delete router",
@@ -718,25 +537,17 @@ private fun RouterInfoPane(
         }
     }
 
-    OutlinedButton(
-        onClick = { showRebootConfirm = true },
-        enabled = !busy,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Reboot Router")
-    }
-
-    if (showRebootConfirm) {
-        RebootConfirmDialog(
-            routerName = activeProfile?.name ?: "Router",
+    pendingDelete?.let { target ->
+        ConfirmDialog(
+            title = "Remove ${target.name}?",
+            message = "CellDeck forgets this router and its saved password. You can add it again later.",
+            confirmLabel = "Remove",
+            destructive = true,
             onConfirm = {
-                showRebootConfirm = false
-                onReboot()
+                pendingDelete = null
+                onDeleteProfile(target.id)
             },
-            onDismiss = { showRebootConfirm = false },
+            onDismiss = { pendingDelete = null },
         )
     }
 }

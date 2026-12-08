@@ -4,7 +4,6 @@ import CellDeckShared
 enum ToolsSection: String, CaseIterable, Identifiable {
     case pingTrace = "Ping & Trace"
     case sms = "SMS"
-    case wifiQr = "Wi-Fi & QR"
     case routerInfo = "Router"
 
     var id: String { rawValue }
@@ -35,7 +34,6 @@ struct ToolsView: View {
                         switch selectedSection {
                         case .pingTrace: PingTracePane()
                         case .sms: SmsPane()
-                        case .wifiQr: WifiEditorPane()
                         case .routerInfo: RouterInfoPane()
                         }
                     }
@@ -286,120 +284,9 @@ private struct ComposeSmsSheet: View {
     }
 }
 
-private struct WifiEditorPane: View {
-    @EnvironmentObject private var store: CellDeckStore
-    @State private var selected5g = true
-    @State private var enabled = true
-    @State private var ssid = ""
-    @State private var password = ""
-    @State private var broadcast = true
-    @State private var showPass = false
-    @State private var loadedKey = ""
-
-    private var current: WifiBandConfig? {
-        selected5g ? (store.wifi.band5 ?? store.wifi.band24) : (store.wifi.band24 ?? store.wifi.band5)
-    }
-
-    var body: some View {
-        HStack {
-            Picker("Band", selection: $selected5g) {
-                Text("5 GHz").tag(true)
-                Text("2.4 GHz").tag(false)
-            }
-            .pickerStyle(.segmented)
-
-            Button { store.refreshWifi() } label: {
-                Image(systemName: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-        }
-        .onAppear { store.refreshWifi() }
-        .onChange(of: current?.ssid) { _, _ in syncFields() }
-        .onChange(of: selected5g) { _, _ in syncFields() }
-
-        if let band = current {
-            DeckCard {
-                Toggle(band.is5GHz ? "5 GHz Radio" : "2.4 GHz Radio", isOn: $enabled)
-                TextField("Network Name (SSID)", text: $ssid)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Group {
-                        if showPass {
-                            TextField("Wi-Fi Password", text: $password)
-                        } else {
-                            SecureField("Wi-Fi Password", text: $password)
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
-                    Button { showPass.toggle() } label: {
-                        Image(systemName: showPass ? "eye.slash" : "eye")
-                    }
-                    Button {
-                        UIPasteboard.general.string = password
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                    }
-                }
-                Toggle("Broadcast SSID", isOn: $broadcast)
-
-                Button("Save Wi-Fi Settings") {
-                    let updated = WifiBandConfig(
-                        is5GHz: band.is5GHz,
-                        enabled: enabled,
-                        ssid: ssid.trimmingCharacters(in: .whitespaces),
-                        password: password,
-                        broadcastSsid: broadcast,
-                        authType: band.authType,
-                        wifiSames: band.wifiSames,
-                        wifiWmm: band.wifiWmm,
-                        channel: band.channel
-                    )
-                    store.saveWifi(updated)
-                }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
-                .disabled(store.busyAction || ssid.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-
-            let preview = WifiBandConfig(
-                is5GHz: band.is5GHz,
-                enabled: enabled,
-                ssid: ssid,
-                password: password,
-                broadcastSsid: broadcast,
-                authType: band.authType,
-                wifiSames: band.wifiSames,
-                wifiWmm: band.wifiWmm,
-                channel: band.channel
-            )
-            DeckCard {
-                VStack(spacing: 10) {
-                    Text("Scan to Join Wi-Fi").font(.headline)
-                    QrCodeView(payload: store.formatWifiQr(preview))
-                }
-                .frame(maxWidth: .infinity)
-            }
-        } else {
-            ProgressView().padding(.vertical, 32)
-        }
-    }
-
-    private func syncFields() {
-        guard let band = current else { return }
-        let key = "\(band.is5GHz)|\(band.ssid)|\(band.password)|\(band.enabled)"
-        if key != loadedKey {
-            loadedKey = key
-            enabled = band.enabled
-            ssid = band.ssid
-            password = band.password
-            broadcast = band.broadcastSsid
-        }
-    }
-}
-
 private struct RouterInfoPane: View {
     @EnvironmentObject private var store: CellDeckStore
-    @State private var showRebootConfirm = false
+    @State private var pendingDelete: RouterProfile?
 
     var body: some View {
         DeckCard {
@@ -442,7 +329,7 @@ private struct RouterInfoPane: View {
                     }
                     if store.profiles.count > 1 {
                         Button(role: .destructive) {
-                            store.deleteProfile(profile.id)
+                            pendingDelete = profile
                         } label: {
                             Image(systemName: "trash")
                         }
@@ -479,20 +366,15 @@ private struct RouterInfoPane: View {
                 MetricColumn(label: "eSIM EID", value: info.eid)
             }
         }
-
-        Button(role: .destructive) {
-            showRebootConfirm = true
-        } label: {
-            Label("Reboot Router", systemImage: "arrow.clockwise.circle")
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .disabled(store.busyAction)
-        .alert("Reboot \(store.activeProfile?.name ?? "Router")?", isPresented: $showRebootConfirm) {
-            Button("Reboot", role: .destructive) { store.rebootRouter() }
+        .alert(
+            "Remove \(pendingDelete?.name ?? "router")?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            presenting: pendingDelete
+        ) { profile in
+            Button("Remove", role: .destructive) { store.deleteProfile(profile.id) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Connected Wi-Fi and cellular sessions will drop for ~2 minutes while the router restarts.")
+        } message: { _ in
+            Text("CellDeck forgets this router and its saved password. You can add it again later.")
         }
     }
 }

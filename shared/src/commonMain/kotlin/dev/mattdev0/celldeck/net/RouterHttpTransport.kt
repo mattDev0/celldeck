@@ -21,5 +21,6 @@ class RouterNetworkException(
 class RouterAuthException(
     message: String,
     val lockoutRemainingSeconds: Int = 0,
-    val limitedAccess: Boolean = false,
+    /** The router rejected these credentials; automatic logins stay paused until the user retries. */
+    val credentialsRejected: Boolean = false,
 ) : Exception(message)

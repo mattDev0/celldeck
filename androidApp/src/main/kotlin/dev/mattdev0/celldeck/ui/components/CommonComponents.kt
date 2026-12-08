@@ -1,5 +1,7 @@
 package dev.mattdev0.celldeck.ui.components
 
+import android.content.ClipData
+import android.os.PersistableBundle
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,16 +24,22 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,6 +47,69 @@ import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.ui.theme.TabularNumeralStyle
 import java.util.Locale
+import kotlinx.coroutines.launch
+
+/** A bottom sheet that opens fully expanded (no half-height stop). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun rememberExpandedSheetState(): SheetState = rememberBottomSheetState(
+    initialValue = SheetValue.Hidden,
+    enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+)
+
+/**
+ * Copies a secret (e.g. a Wi-Fi password) and flags it as sensitive so Android 13+ hides it from
+ * the clipboard preview.
+ */
+@Composable
+fun rememberCopySecret(label: String = "Password"): (String) -> Unit {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    return remember(clipboard, scope, label) {
+        { secret ->
+            val clip = ClipData.newPlainText(label, secret).apply {
+                // ClipDescription.EXTRA_IS_SENSITIVE (API 33); older versions ignore it.
+                description.extras = PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+            }
+            scope.launch { clipboard.setClipEntry(ClipEntry(clip)) }
+        }
+    }
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    destructive: Boolean = false,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(message) },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                colors = if (destructive) {
+                    ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                } else {
+                    ButtonDefaults.textButtonColors()
+                },
+            ) {
+                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+fun formatMs(ms: Double): String = String.format(Locale.US, "%.1f ms", ms)
 
 @Composable
 fun DeckCard(
@@ -176,23 +247,13 @@ fun RebootConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Reboot $routerName?") },
-        text = { Text("Connected Wi-Fi and cellular sessions will drop for ~2 minutes while the router restarts.") },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-            ) {
-                Text("Reboot", fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
+    ConfirmDialog(
+        title = "Reboot $routerName?",
+        message = "Connected Wi-Fi and cellular sessions will drop for ~2 minutes while the router restarts.",
+        confirmLabel = "Reboot",
+        destructive = true,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -202,38 +263,17 @@ fun MobileDataConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (currentlyEnabled) "Pause Mobile Data?" else "Enable Mobile Data?") },
-        text = {
-            Text(
-                if (currentlyEnabled) {
-                    "Turning off mobile data will disconnect all devices on this router from the internet until re-enabled."
-                } else {
-                    "Reconnect this router to the cellular network?"
-                },
-            )
+    ConfirmDialog(
+        title = if (currentlyEnabled) "Pause Mobile Data?" else "Enable Mobile Data?",
+        message = if (currentlyEnabled) {
+            "Turning off mobile data will disconnect all devices on this router from the internet until re-enabled."
+        } else {
+            "Reconnect this router to the cellular network?"
         },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                colors = if (currentlyEnabled) {
-                    ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                } else {
-                    ButtonDefaults.textButtonColors()
-                },
-            ) {
-                Text(
-                    if (currentlyEnabled) "Pause Data" else "Enable",
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
+        confirmLabel = if (currentlyEnabled) "Pause Data" else "Enable",
+        destructive = currentlyEnabled,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -246,7 +286,7 @@ fun NetworkModePickerSheet(
     onSelectMode: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberExpandedSheetState()
     val options = NetworkModes.optionsFor(model)
 
     ModalBottomSheet(

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import CellDeckShared
 
 struct HomeView: View {
@@ -45,6 +46,14 @@ struct HomeView: View {
                         DeckCard(tint: Color.orange.opacity(0.15)) {
                             Text(msg)
                                 .font(.subheadline)
+                            if store.status == .authError || store.status == .lockoutCooldown {
+                                HStack {
+                                    Button("Retry") { store.retryConnection() }
+                                        .buttonStyle(.borderedProminent)
+                                    Button("Edit password") { store.editActiveRouter() }
+                                        .buttonStyle(.bordered)
+                                }
+                            }
                         }
                     }
 
@@ -53,7 +62,9 @@ struct HomeView: View {
                         HStack {
                             HStack(spacing: 6) {
                                 PillBadge(
-                                    text: store.dashboard.networkType.isEmpty ? "Connecting" : store.dashboard.networkType,
+                                    text: isConnected && !store.dashboard.networkType.isEmpty
+                                        ? store.dashboard.networkType
+                                        : store.status.label,
                                     background: Color.accentColor.opacity(0.18),
                                     foreground: Color.accentColor,
                                     systemImage: "cellularbars"
@@ -171,7 +182,7 @@ struct HomeView: View {
                         }
 
                         QuickAccessTile(
-                            title: "Wi-Fi & QR",
+                            title: "Wi-Fi",
                             subtitle: wifiSubtitle,
                             systemImage: "qrcode",
                             active: store.dashboard.wifi5Enabled || store.dashboard.wifi24Enabled,
@@ -309,7 +320,7 @@ struct HomeView: View {
                 )
             }
             .sheet(isPresented: $showWifiSheet) {
-                QuickWifiSheet()
+                WifiSheet()
             }
             .sheet(isPresented: $showQuickPingSheet, onDismiss: { store.stopDiagnostic() }) {
                 QuickPingSheet(onOpenFull: onOpenFullPingTrace)
@@ -422,13 +433,13 @@ private struct ProfileSwitcherSheet: View {
     }
 }
 
-private struct QuickWifiSheet: View {
+private struct WifiSheet: View {
     @EnvironmentObject private var store: CellDeckStore
     @Environment(\.dismiss) private var dismiss
-    @State private var show5gQr = true
+    @State private var show5g = true
 
     private var selectedBand: WifiBandConfig? {
-        show5gQr ? (store.wifi.band5 ?? store.wifi.band24) : (store.wifi.band24 ?? store.wifi.band5)
+        show5g ? (store.wifi.band5 ?? store.wifi.band24) : (store.wifi.band24 ?? store.wifi.band5)
     }
 
     var body: some View {
@@ -436,65 +447,182 @@ private struct QuickWifiSheet: View {
             ScrollView {
                 VStack(spacing: 14) {
                     if store.wifi.band5 == nil && store.wifi.band24 == nil {
-                        ProgressView().padding(.vertical, 32)
+                        VStack(spacing: 12) {
+                            ProgressView()
+                            Button("Retry") { store.refreshWifi() }
+                                .buttonStyle(.bordered)
+                        }
+                        .padding(.vertical, 32)
                     } else {
-                        if let b5 = store.wifi.band5 {
-                            DeckCard {
-                                Toggle("5 GHz · \(b5.ssid)", isOn: Binding(
-                                    get: { b5.enabled },
-                                    set: { store.saveWifi(b5.copyWith(enabled: $0)) }
-                                ))
-                                .disabled(store.busyAction)
-                            }
-                        }
-                        if let b24 = store.wifi.band24 {
-                            DeckCard {
-                                Toggle("2.4 GHz · \(b24.ssid)", isOn: Binding(
-                                    get: { b24.enabled },
-                                    set: { store.saveWifi(b24.copyWith(enabled: $0)) }
-                                ))
-                                .disabled(store.busyAction)
-                            }
-                        }
-
                         if store.wifi.band5 != nil && store.wifi.band24 != nil {
-                            Picker("QR Band", selection: $show5gQr) {
-                                Text("5 GHz QR").tag(true)
-                                Text("2.4 GHz QR").tag(false)
+                            Picker("Band", selection: $show5g) {
+                                Text("5 GHz").tag(true)
+                                Text("2.4 GHz").tag(false)
                             }
                             .pickerStyle(.segmented)
                         }
-
                         if let band = selectedBand {
-                            DeckCard {
-                                VStack(spacing: 10) {
-                                    QrCodeView(payload: store.formatWifiQr(band))
-                                    Text(band.ssid).font(.headline)
-                                    if !band.password.isEmpty {
-                                        Button {
-                                            UIPasteboard.general.string = band.password
-                                        } label: {
-                                            Label("Copy Password", systemImage: "doc.on.doc")
-                                        }
-                                        .buttonStyle(.bordered)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
+                            // A new identity resets the editor's fields whenever the router reports new settings.
+                            WifiBandEditor(band: band)
+                                .id("\(band.is5GHz)|\(band.enabled)|\(band.ssid)|\(band.password)|\(band.broadcastSsid)")
                         }
                     }
                 }
                 .padding(16)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("Wi-Fi & Share QR")
+            .navigationTitle("Wi-Fi")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        store.refreshWifi()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .accessibilityLabel("Reload Wi-Fi settings")
+                }
             }
         }
+    }
+}
+
+private struct WifiBandEditor: View {
+    @EnvironmentObject private var store: CellDeckStore
+    let band: WifiBandConfig
+
+    @State private var radioOn: Bool
+    @State private var ssid: String
+    @State private var password: String
+    @State private var broadcast: Bool
+    @State private var showPassword = false
+    @State private var confirmSave = false
+
+    init(band: WifiBandConfig) {
+        self.band = band
+        _radioOn = State(initialValue: band.enabled)
+        _ssid = State(initialValue: band.ssid)
+        _password = State(initialValue: band.password)
+        _broadcast = State(initialValue: band.broadcastSsid)
+    }
+
+    private var bandLabel: String { band.is5GHz ? "5 GHz" : "2.4 GHz" }
+
+    private var edited: WifiBandConfig {
+        WifiBandConfig(
+            is5GHz: band.is5GHz,
+            enabled: radioOn,
+            ssid: ssid.trimmingCharacters(in: .whitespaces),
+            password: password,
+            broadcastSsid: broadcast,
+            authType: band.authType,
+            wifiSames: band.wifiSames,
+            wifiWmm: band.wifiWmm,
+            channel: band.channel
+        )
+    }
+
+    private var ssidError: String? { InputRules.shared.ssidError(ssid: edited.ssid) }
+    private var passwordError: String? {
+        InputRules.shared.wifiPasswordError(authType: band.authType, password: password)
+    }
+    private var changed: Bool { edited != band }
+    private var turningOff: Bool { band.enabled && !radioOn }
+    private var credentialsChanged: Bool { edited.ssid != band.ssid || edited.password != band.password }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            DeckCard {
+                Toggle("\(bandLabel) network", isOn: $radioOn)
+                    .font(.headline)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Network name", text: $ssid)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if let ssidError {
+                        Text(ssidError).font(.caption).foregroundStyle(.red)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Group {
+                            if showPassword {
+                                TextField("Password", text: $password)
+                            } else {
+                                SecureField("Password", text: $password)
+                            }
+                        }
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        Button {
+                            showPassword.toggle()
+                        } label: {
+                            Image(systemName: showPassword ? "eye.slash" : "eye")
+                        }
+                        .accessibilityLabel(showPassword ? "Hide password" : "Show password")
+                    }
+                    if let passwordError {
+                        Text(passwordError).font(.caption).foregroundStyle(.red)
+                    }
+                }
+
+                Toggle("Broadcast network name", isOn: $broadcast)
+
+                Button {
+                    confirmSave = true
+                } label: {
+                    Text("Save changes").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!changed || ssidError != nil || passwordError != nil || store.busyAction)
+            }
+
+            DeckCard {
+                VStack(spacing: 10) {
+                    Text("Scan to join").font(.headline)
+                    QrCodeView(payload: store.formatWifiQr(band))
+                    Text(band.ssid).font(.subheadline)
+                    if !band.password.isEmpty {
+                        Button {
+                            copySecret(band.password)
+                        } label: {
+                            Label("Copy password", systemImage: "doc.on.doc")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .alert(turningOff ? "Turn off \(bandLabel) Wi-Fi?" : "Apply Wi-Fi changes?", isPresented: $confirmSave) {
+            Button(turningOff ? "Turn off" : "Apply", role: turningOff ? .destructive : nil) {
+                store.saveWifi(edited)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if turningOff {
+                Text("Devices on the \(bandLabel) network, possibly including this phone, will disconnect.")
+            } else if credentialsChanged {
+                Text("The \(bandLabel) network restarts. Devices must rejoin with the new name or password.")
+            } else {
+                Text("The \(bandLabel) network restarts and connected devices drop for a few seconds.")
+            }
+        }
+    }
+
+    /// Copies the password to this device only and clears it from the clipboard after two minutes.
+    private func copySecret(_ secret: String) {
+        UIPasteboard.general.setItems(
+            [[UTType.plainText.identifier: secret]],
+            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
+        )
     }
 }
 
@@ -551,21 +679,5 @@ private struct QuickPingSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-private extension WifiBandConfig {
-    func copyWith(enabled: Bool) -> WifiBandConfig {
-        WifiBandConfig(
-            is5GHz: is5GHz,
-            enabled: enabled,
-            ssid: ssid,
-            password: password,
-            broadcastSsid: broadcastSsid,
-            authType: authType,
-            wifiSames: wifiSames,
-            wifiWmm: wifiWmm,
-            channel: channel
-        )
     }
 }

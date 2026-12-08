@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CellTower
@@ -30,26 +32,27 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.mattdev0.celldeck.ui.OnboardingUiState
 import dev.mattdev0.celldeck.ui.components.DeckCard
 import dev.mattdev0.celldeck.ui.components.PillBadge
+import dev.mattdev0.celldeck.ui.components.rememberExpandedSheetState
 
 @Composable
 fun OnboardingScreen(
@@ -128,7 +131,7 @@ fun AddRouterModalSheet(
     onPasswordChange: (String) -> Unit,
     onSave: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberExpandedSheetState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -172,6 +175,11 @@ private fun AddRouterFormContent(
     onCancel: (() -> Unit)?,
 ) {
     var showPassword by remember { mutableStateOf(false) }
+    // Seeded from the view model when the form opens (empty for a new router, the saved one when editing).
+    val passwordState = remember(state.editingProfileId) { TextFieldState(state.passwordInput) }
+    LaunchedEffect(passwordState) {
+        snapshotFlow { passwordState.text.toString() }.collect(onPasswordChange)
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -266,17 +274,15 @@ private fun AddRouterFormContent(
         modifier = Modifier.fillMaxWidth(),
     )
 
-    OutlinedTextField(
-        value = state.passwordInput,
-        onValueChange = onPasswordChange,
+    OutlinedSecureTextField(
+        state = passwordState,
         label = { Text("Router Password") },
-        singleLine = true,
-        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+        textObfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
         trailingIcon = {
             IconButton(onClick = { showPassword = !showPassword }) {
                 Icon(
                     imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                    contentDescription = "Toggle password",
+                    contentDescription = if (showPassword) "Hide password" else "Show password",
                 )
             }
         },

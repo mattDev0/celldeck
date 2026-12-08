@@ -21,6 +21,7 @@ import dev.mattdev0.celldeck.net.JsonSanitizer
 import dev.mattdev0.celldeck.net.RouterAuthException
 import dev.mattdev0.celldeck.net.RouterHttpTransport
 import dev.mattdev0.celldeck.net.ZltProtocol
+import dev.mattdev0.celldeck.net.boolOrNull
 import dev.mattdev0.celldeck.net.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,16 +33,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-enum class ConnectionStatus {
-    NEEDS_SETUP,
-    CONNECTING,
-    CONNECTED,
-    AUTH_ERROR,
-    LOCKOUT_COOLDOWN,
-    MISMATCH_BLOCKED,
-    OFFLINE,
+enum class ConnectionStatus(val label: String) {
+    NEEDS_SETUP("Setup"),
+    CONNECTING("Connecting"),
+    CONNECTED("Connected"),
+    AUTH_ERROR("Login failed"),
+    LOCKOUT_COOLDOWN("Login locked"),
+    MISMATCH_BLOCKED("Other router"),
+    OFFLINE("Offline"),
 }
 
 interface ProfilePersistence {
@@ -155,6 +157,26 @@ class CellDeckRepository(
         _actionBanner.value = null
     }
 
+    /** User-initiated retry after a login failure; lifts the pause on automatic logins. */
+    suspend fun retryConnection() {
+        session.allowLoginRetry()
+        _connectionStatus.value = ConnectionStatus.CONNECTING
+        _statusMessage.value = null
+        refreshHome()
+    }
+
+    private fun reportFailure(action: String, error: Throwable) {
+        _actionBanner.value = "$action: ${error.message ?: "unknown error"}"
+    }
+
+    /** Runs a user action; on failure the reason is shown in the banner on both apps. */
+    private inline fun <T> userAction(failureLabel: String, block: () -> T): Result<T> =
+        runCatchingCancellable(block).onFailure { reportFailure(failureLabel, it) }
+
+    private fun JsonObject.isRejected(): Boolean = boolOrNull("success") == false
+
+    private fun JsonObject.failureReason(): String = str("message").ifBlank { "the router refused the change" }
+
     suspend fun probeHost(host: String): Result<RouterProbeResult> = probeService.probe(host)
 
     suspend fun saveAndSelectProfile(profile: RouterProfile, verifyLogin: Boolean = true): Result<Unit> {
@@ -258,10 +280,6 @@ class CellDeckRepository(
         }
     }
 
-    fun dismissMismatchBannerOnly() {
-        // Keep mismatch guard in session if model/SN still mismatches, or allow UI clear after profile switch.
-    }
-
     fun resetRouterCaches() {
         diagJob?.cancel()
         session.clearSession()
@@ -285,13 +303,13 @@ class CellDeckRepository(
         try {
             coroutineScope {
                 val d205 = async { session.getJson(profile, 205) }
-                val d402 = async { runCatching { session.getJson(profile, 402) }.getOrNull() }
-                val d207 = async { runCatching { session.getJson(profile, 207) }.getOrNull() }
-                val d18 = async { runCatching { session.getJson(profile, 18) }.getOrNull() }
-                val d218 = async { runCatching { session.getJson(profile, 218) }.getOrNull() }
-                val d222 = async { runCatching { session.getJson(profile, 222) }.getOrNull() }
-                val d224 = async { runCatching { session.getJson(profile, 224) }.getOrNull() }
-                val d225 = async { runCatching { session.getJson(profile, 225) }.getOrNull() }
+                val d402 = async { runCatchingCancellable { session.getJson(profile, 402) }.getOrNull() }
+                val d207 = async { runCatchingCancellable { session.getJson(profile, 207) }.getOrNull() }
+                val d18 = async { runCatchingCancellable { session.getJson(profile, 18) }.getOrNull() }
+                val d218 = async { runCatchingCancellable { session.getJson(profile, 218) }.getOrNull() }
+                val d222 = async { runCatchingCancellable { session.getJson(profile, 222) }.getOrNull() }
+                val d224 = async { runCatchingCancellable { session.getJson(profile, 224) }.getOrNull() }
+                val d225 = async { runCatchingCancellable { session.getJson(profile, 225) }.getOrNull() }
 
                 val c205 = ZltProtocol.parseCmd205(d205.await())
                 val c402 = d402.await()?.let { ZltProtocol.parseCmd402(it) }
@@ -347,7 +365,6 @@ class CellDeckRepository(
                     networkModeLabel = resolvedModeLabel,
                     operatorName = c205.operatorName.ifBlank { profile.operatorName },
                     signalLevel = c205.signalLevel,
-                    simPresent = true,
                     mobileDataEnabled = c222 ?: existingDash.mobileDataEnabled,
                     wanIp = c402?.wanIp ?: existingDash.wanIp,
                     lanIp = c402?.lanIp?.ifBlank { profile.host } ?: existingDash.lanIp.ifBlank { profile.host },
@@ -414,7 +431,7 @@ class CellDeckRepository(
 
         var nextCaps = caps
         if (!caps.bandLockProbed) {
-            val raw = runCatching { session.getRawText(profile, 161) }.getOrNull()
+            val raw = runCatchingCancellable { session.getRawText(profile, 161) }.getOrNull()
             if (raw != null) {
                 val obj = JsonSanitizer.parseObjectOrNull(raw)
                 val parsed = obj?.let { BandLockCodec.parseCmd161(it) }
@@ -427,7 +444,7 @@ class CellDeckRepository(
             }
         }
         if (!caps.cellLockProbed) {
-            val raw = runCatching { session.getRawText(profile, 160) }.getOrNull()
+            val raw = runCatchingCancellable { session.getRawText(profile, 160) }.getOrNull()
             if (raw != null) {
                 val obj = JsonSanitizer.parseObjectOrNull(raw)
                 val parsed = obj?.let { BandLockCodec.parseCmd160(it) }
@@ -444,11 +461,13 @@ class CellDeckRepository(
 
     suspend fun refreshSignal() {
         val profile = _activeProfile.value ?: return
-        runCatching {
+        if (_mismatch.value != null) return
+        // Failures here are surfaced by the Home poll's connection status, so they stay silent.
+        runCatchingCancellable {
             coroutineScope {
                 val d205 = async { session.getJson(profile, 205) }
-                val d342 = async { runCatching { session.getJson(profile, 342) }.getOrNull() }
-                val d218 = async { runCatching { session.getJson(profile, 218) }.getOrNull() }
+                val d342 = async { runCatchingCancellable { session.getJson(profile, 342) }.getOrNull() }
+                val d218 = async { runCatchingCancellable { session.getJson(profile, 218) }.getOrNull() }
                 val c205 = ZltProtocol.parseCmd205(d205.await())
                 val neighbours = d342.await()?.let { ZltProtocol.parseCmd342(it) } ?: emptyList()
                 val modeCode = d218.await()?.str("networkMode").orEmpty()
@@ -465,20 +484,20 @@ class CellDeckRepository(
             }
             probeLockCapabilitiesOnce(profile)
             if (_capabilities.value.bandLockSupported) {
-                runCatching { session.getJson(profile, 161) }.getOrNull()?.let {
+                runCatchingCancellable { session.getJson(profile, 161) }.getOrNull()?.let {
                     _bandLock.value = BandLockCodec.parseCmd161(it)
                 }
             }
             if (_capabilities.value.cellLockSupported) {
-                runCatching { session.getJson(profile, 160) }.getOrNull()?.let {
+                runCatchingCancellable { session.getJson(profile, 160) }.getOrNull()?.let {
                     _cellLock.value = BandLockCodec.parseCmd160(it)
                 }
             }
-        }
+        }.onFailure { /* See comment above. */ }
     }
 
-    suspend fun refreshWifi(): Result<WifiState> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun refreshWifi(): Result<WifiState> = userAction("Couldn't load Wi-Fi settings") {
+        val profile = _activeProfile.value ?: error("no router selected")
         coroutineScope {
             val d2 = async { session.getJson(profile, 2, subcmd = 0) }
             val d211 = async { session.getJson(profile, 211, subcmd = 0) }
@@ -488,8 +507,10 @@ class CellDeckRepository(
         }
     }
 
-    suspend fun saveWifiConfig(config: WifiBandConfig): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun saveWifiConfig(config: WifiBandConfig): Result<Unit> = userAction("Couldn't save Wi-Fi") {
+        val profile = _activeProfile.value ?: error("no router selected")
+        (InputRules.ssidError(config.ssid) ?: InputRules.wifiPasswordError(config.authType, config.password))
+            ?.let { error(it) }
         val cmd = if (config.is5GHz) 211 else 2
         val resp = session.postJsonWithToken(
             profile = profile,
@@ -498,40 +519,35 @@ class CellDeckRepository(
             extra = ZltProtocol.buildWifiSaveExtra(config),
             timeoutMs = 15_000L,
         )
-        if (!ZltProtocol.isSuccessOk(resp)) {
-            error(resp.str("message").ifBlank { "Failed to update Wi-Fi settings" })
-        }
+        if (!ZltProtocol.isSuccessOk(resp)) error(resp.failureReason())
         _actionBanner.value = "${if (config.is5GHz) "5 GHz" else "2.4 GHz"} Wi-Fi updated"
         refreshWifi()
         refreshHome()
     }
 
-    suspend fun toggleMobileData(enabled: Boolean): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun toggleMobileData(enabled: Boolean): Result<Unit> =
+        userAction(if (enabled) "Couldn't enable mobile data" else "Couldn't pause mobile data") {
+        val profile = _activeProfile.value ?: error("no router selected")
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 222,
             extra = mapOf("dialMode" to JsonPrimitive(if (enabled) "1" else "0")),
         )
-        if (!ZltProtocol.isSuccessOk(resp)) {
-            error(resp.str("message").ifBlank { "Failed to switch mobile data" })
-        }
+        if (!ZltProtocol.isSuccessOk(resp)) error(resp.failureReason())
         _dashboard.value = _dashboard.value.copy(mobileDataEnabled = enabled)
         _actionBanner.value = if (enabled) "Mobile data enabled" else "Mobile data paused"
         refreshHome()
     }
 
-    suspend fun setNetworkMode(modeCode: String): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun setNetworkMode(modeCode: String): Result<Unit> = userAction("Couldn't change network mode") {
+        val profile = _activeProfile.value ?: error("no router selected")
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 218,
             extra = mapOf("networkMode" to JsonPrimitive(modeCode)),
             timeoutMs = 15_000L,
         )
-        if (!ZltProtocol.isSuccessOk(resp)) {
-            error(resp.str("message").ifBlank { "Failed to switch network mode" })
-        }
+        if (!ZltProtocol.isSuccessOk(resp)) error(resp.failureReason())
         val label = NetworkModes.labelFor(modeCode)
         _dashboard.value = _dashboard.value.copy(networkModeCode = modeCode, networkModeLabel = label)
         _signal.value = _signal.value.copy(networkModeCode = modeCode, networkModeLabel = label)
@@ -539,29 +555,27 @@ class CellDeckRepository(
         refreshHome()
     }
 
-    suspend fun rebootRouter(): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun rebootRouter(): Result<Unit> = userAction("Couldn't reboot the router") {
+        val profile = _activeProfile.value ?: error("no router selected")
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 6,
             extra = mapOf("rebootType" to JsonPrimitive(1)),
             timeoutMs = 15_000L,
         )
-        if (resp["success"]?.toString() == "false") {
-            error(resp.str("message").ifBlank { "Reboot command rejected" })
-        }
+        if (resp.isRejected()) error(resp.failureReason())
         session.clearSession()
         _actionBanner.value = "Router is rebooting..."
     }
 
-    suspend fun refreshSms(): Result<SmsBoxState> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun refreshSms(): Result<SmsBoxState> = userAction("Couldn't load SMS") {
+        val profile = _activeProfile.value ?: error("no router selected")
         coroutineScope {
             val dInbox = async {
                 session.getJson(profile, 12, subcmd = 0, extra = mapOf("page_num" to JsonPrimitive(1)))
             }
             val dOutbox = async {
-                runCatching {
+                runCatchingCancellable {
                     session.getJson(profile, 12, subcmd = 1, extra = mapOf("page_num" to JsonPrimitive(1)))
                 }.getOrNull()
             }
@@ -577,9 +591,10 @@ class CellDeckRepository(
         }
     }
 
-    suspend fun markSmsRead(index: Int): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
-        session.postJsonWithToken(profile, 12, extra = mapOf("index" to JsonPrimitive(index)))
+    suspend fun markSmsRead(index: Int): Result<Unit> = runCatchingCancellable {
+        val profile = _activeProfile.value ?: error("no router selected")
+        val resp = session.postJsonWithToken(profile, 12, extra = mapOf("index" to JsonPrimitive(index)))
+        if (resp.isRejected()) error(resp.failureReason())
         val updated = _sms.value.inbox.map { if (it.index == index) it.copy(isRead = true) else it }
         _sms.value = _sms.value.copy(
             inbox = updated,
@@ -587,8 +602,8 @@ class CellDeckRepository(
         )
     }
 
-    suspend fun sendSms(phoneNumber: String, text: String): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun sendSms(phoneNumber: String, text: String): Result<Unit> = runCatchingCancellable {
+        val profile = _activeProfile.value ?: error("no router selected")
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 13,
@@ -598,25 +613,22 @@ class CellDeckRepository(
             ),
             timeoutMs = 15_000L,
         )
-        if (!ZltProtocol.isSuccessOk(resp)) {
-            error(resp.str("message").ifBlank { "Failed to send SMS" })
-        }
+        if (!ZltProtocol.isSuccessOk(resp)) error(resp.str("message").ifBlank { "Failed to send SMS" })
         _actionBanner.value = "SMS sent to $phoneNumber"
         refreshSms()
     }
 
-    suspend fun deleteSms(index: Int?, isOutbox: Boolean, deleteAll: Boolean = false): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
-        val idxVal = if (deleteAll) "DELETE ALL" else index?.toString() ?: error("Missing SMS index")
+    suspend fun deleteSms(index: Int?, isOutbox: Boolean, deleteAll: Boolean = false): Result<Unit> =
+        userAction("Couldn't delete SMS") {
+        val profile = _activeProfile.value ?: error("no router selected")
+        val idxVal = if (deleteAll) "DELETE ALL" else index?.toString() ?: error("missing message index")
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 14,
             subcmd = if (isOutbox) 1 else 0,
             extra = mapOf("index" to JsonPrimitive(idxVal)),
         )
-        if (!ZltProtocol.isSuccessOk(resp)) {
-            error(resp.str("message").ifBlank { "Failed to delete SMS" })
-        }
+        if (!ZltProtocol.isSuccessOk(resp)) error(resp.failureReason())
         refreshSms()
     }
 
@@ -645,7 +657,7 @@ class CellDeckRepository(
                         "url" to JsonPrimitive(cleanHost),
                     ),
                 )
-                if (startResp["success"]?.toString() == "false") {
+                if (startResp.isRejected()) {
                     _diagnostics.value = _diagnostics.value.copy(
                         running = false,
                         errorMessage = startResp.str("message").ifBlank { "Ping start failed" },
@@ -671,12 +683,12 @@ class CellDeckRepository(
                         running = !done,
                     )
                     if (done) {
-                        runCatching {
+                        runCatchingCancellable {
                             session.postJsonWithToken(
                                 profile, 168, subcmd = 0,
                                 extra = mapOf("pingTimes" to JsonPrimitive(0), "url" to JsonPrimitive("")),
                             )
-                        }
+                        }.onFailure { /* The router stops the ping by itself. */ }
                         return@launch
                     }
                 }
@@ -716,7 +728,7 @@ class CellDeckRepository(
                         "url" to JsonPrimitive(cleanHost),
                     ),
                 )
-                if (startResp["success"]?.toString() == "false") {
+                if (startResp.isRejected()) {
                     _diagnostics.value = _diagnostics.value.copy(
                         running = false,
                         errorMessage = startResp.str("message").ifBlank { "Traceroute failed" },
@@ -738,7 +750,7 @@ class CellDeckRepository(
                     }
                     // Router trace process status lags on pollCount == 1; skip checking until pollCount >= 2.
                     if (pollCount >= 2) {
-                        val status = runCatching { session.getJson(profile, 168, subcmd = 2) }.getOrNull()
+                        val status = runCatchingCancellable { session.getJson(profile, 168, subcmd = 2) }.getOrNull()
                         val stillRunning = status?.str("message")?.toIntOrNull() == 1
                         if (!stillRunning) {
                             _diagnostics.value = _diagnostics.value.copy(running = false)
@@ -766,7 +778,7 @@ class CellDeckRepository(
         _diagnostics.value = _diagnostics.value.copy(running = false)
         if (profile != null) {
             scope.launch {
-                runCatching {
+                runCatchingCancellable {
                     if (currentMode == DiagToolMode.PING) {
                         session.postJsonWithToken(
                             profile, 168, subcmd = 0,
@@ -782,7 +794,7 @@ class CellDeckRepository(
                             ),
                         )
                     }
-                }
+                }.onFailure { /* Best effort: the router ends diagnostics on its own. */ }
             }
         }
     }
@@ -795,16 +807,15 @@ class CellDeckRepository(
         )
     }
 
-    suspend fun saveBandLock(state: BandLockState): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    suspend fun saveBandLock(state: BandLockState): Result<Unit> = userAction("Couldn't apply band lock") {
+        val profile = _activeProfile.value ?: error("no router selected")
+        InputRules.bandLockError(state)?.let { error(it) }
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 161,
             extra = BandLockCodec.buildCmd161Payload(state),
         )
-        if (resp["success"]?.toString() == "false") {
-            error(resp.str("message").ifBlank { "Band lock rejected" })
-        }
+        if (resp.isRejected()) error(resp.failureReason())
         _actionBanner.value = "Band lock updated"
         refreshSignal()
     }
@@ -813,8 +824,9 @@ class CellDeckRepository(
         isNr: Boolean,
         enabled: Boolean,
         entries: List<CellLockEntry>,
-    ): Result<Unit> = runCatching {
-        val profile = _activeProfile.value ?: error("No active router")
+    ): Result<Unit> = userAction("Couldn't apply cell lock") {
+        val profile = _activeProfile.value ?: error("no router selected")
+        InputRules.cellLockError(isNr, enabled, entries)?.let { error(it) }
         val extra = if (isNr) {
             mapOf(
                 "nr_lock_sw" to JsonPrimitive(if (enabled) "1" else "0"),
@@ -835,10 +847,8 @@ class CellDeckRepository(
             subcmd = if (isNr) 1 else 0,
             extra = extra,
         )
-        if (resp["success"]?.toString() == "false") {
-            error(resp.str("message").ifBlank { "Cell lock rejected" })
-        }
-        _actionBanner.value = "Cell lock updated"
+        if (resp.isRejected()) error(resp.failureReason())
+        _actionBanner.value = if (enabled) "Cell lock applied" else "Cell lock removed"
         refreshSignal()
     }
 }

@@ -11,35 +11,30 @@ enum class RouterModel(
     val defaultUsername: String,
     val usesNumericDiagUrl: Boolean,
     val usesFlowWindowSpeed: Boolean,
-    val supports160Mhz5g: Boolean,
 ) {
     X17U(
         displayName = "ZLT X17U",
         defaultUsername = "admin",
         usesNumericDiagUrl = true,
         usesFlowWindowSpeed = false,
-        supports160Mhz5g = false,
     ),
     X20(
         displayName = "ZLT X20",
         defaultUsername = "root",
         usesNumericDiagUrl = true,
         usesFlowWindowSpeed = true,
-        supports160Mhz5g = false,
     ),
     X17M(
         displayName = "ZLT X17M",
         defaultUsername = "root",
         usesNumericDiagUrl = false,
         usesFlowWindowSpeed = false,
-        supports160Mhz5g = true,
     ),
     GENERIC_ZLT(
         displayName = "ZLT Router",
         defaultUsername = "admin",
         usesNumericDiagUrl = true,
         usesFlowWindowSpeed = false,
-        supports160Mhz5g = false,
     );
 
     companion object {

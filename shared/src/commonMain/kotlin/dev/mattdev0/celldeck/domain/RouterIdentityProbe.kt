@@ -14,18 +14,18 @@ import kotlinx.coroutines.coroutineScope
 class RouterIdentityProbe(
     private val transport: RouterHttpTransport,
 ) {
-    suspend fun probe(host: String): Result<RouterProbeResult> = runCatching {
+    suspend fun probe(host: String): Result<RouterProbeResult> = runCatchingCancellable {
         val url = ZltProtocol.endpointUrl(host)
         val req80 = ZltProtocol.buildRequest(cmd = 80, method = "GET", sessionId = "")
         val req113 = ZltProtocol.buildRequest(cmd = 113, method = "GET", sessionId = "")
 
         coroutineScope {
             val d80 = async { transport.post(url, req80, timeoutMs = 5_000L) }
-            val d113 = async { runCatching { transport.post(url, req113, timeoutMs = 5_000L) }.getOrNull() }
+            val d113 = async { runCatchingCancellable { transport.post(url, req113, timeoutMs = 5_000L) }.getOrNull() }
 
             val resp80 = d80.await()
             val obj80 = JsonSanitizer.parseObjectOrNull(resp80.body)
-                ?: error("Invalid response from router at $host")
+                ?: error("No ZLT router answered at $host")
             val obj113 = d113.await()?.let { JsonSanitizer.parseObjectOrNull(it.body) }
             ZltProtocol.parseProbeResult(host = host, cmd80 = obj80, cmd113 = obj113)
         }

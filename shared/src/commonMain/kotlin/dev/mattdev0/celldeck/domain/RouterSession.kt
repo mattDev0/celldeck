@@ -19,6 +19,10 @@ import kotlin.random.Random
 
 /**
  * Manages authenticated ZLT HTTP CGI sessions with lockout protection and fresh write tokens.
+ *
+ * After the router rejects a password, automatic logins stop for those credentials until
+ * [allowLoginRetry] is called (user taps Retry) or new credentials are verified. Retrying a wrong
+ * password in the background would keep the router's admin account locked.
  */
 class RouterSession(
     private val transport: RouterHttpTransport,
@@ -31,6 +35,7 @@ class RouterSession(
     private var sessionId: String = ""
     private var cooldownCredsKey: String = ""
     private var cooldownUntilMs: Long = 0L
+    private var rejectedCredsKey: String = ""
 
     fun currentCooldownRemainingSeconds(profile: RouterProfile): Int {
         val key = credsKey(profile)
@@ -44,11 +49,9 @@ class RouterSession(
         activeProfileKey = ""
     }
 
-    fun resetAll() {
-        sessionId = ""
-        activeProfileKey = ""
-        cooldownCredsKey = ""
-        cooldownUntilMs = 0L
+    /** Lets the next request log in again after the router rejected the saved credentials. */
+    fun allowLoginRetry() {
+        rejectedCredsKey = ""
     }
 
     suspend fun ensureLoggedIn(profile: RouterProfile): String = authMutex.withLock {
@@ -59,8 +62,9 @@ class RouterSession(
         loginInternal(profile)
     }
 
-    suspend fun verifyCredentials(profile: RouterProfile): Result<String> = runCatching {
+    suspend fun verifyCredentials(profile: RouterProfile): Result<String> = runCatchingCancellable {
         authMutex.withLock {
+            if (rejectedCredsKey == credsKey(profile)) rejectedCredsKey = ""
             loginInternal(profile)
         }
     }
@@ -68,11 +72,11 @@ class RouterSession(
     suspend fun logout(profile: RouterProfile) {
         val sid = sessionId
         if (sid.isBlank()) return
-        runCatching {
+        runCatchingCancellable {
             val url = ZltProtocol.endpointUrl(profile.host)
             val body = ZltProtocol.buildRequest(cmd = 101, method = "POST", sessionId = sid)
             transport.post(url, body, timeoutMs = 4_000L)
-        }
+        }.onFailure { /* Best effort: the router expires idle sessions on its own. */ }
         clearSession()
     }
 
@@ -155,7 +159,7 @@ class RouterSession(
 
     private suspend fun fetchWriteToken(url: String, sid: String): String? {
         val req = ZltProtocol.buildRequest(cmd = 233, method = "GET", sessionId = sid)
-        val resp = runCatching { transport.post(url, req, timeoutMs = 5_000L) }.getOrNull() ?: return null
+        val resp = runCatchingCancellable { transport.post(url, req, timeoutMs = 5_000L) }.getOrNull() ?: return null
         val obj = JsonSanitizer.parseObjectOrNull(resp.body) ?: return null
         return obj.str("token").takeIf { it.isNotBlank() }
     }
@@ -171,6 +175,13 @@ class RouterSession(
             throw RouterAuthException(
                 message = "Login locked for ${rem}s to protect router access",
                 lockoutRemainingSeconds = rem,
+                credentialsRejected = pKey == rejectedCredsKey,
+            )
+        }
+        if (pKey == rejectedCredsKey) {
+            throw RouterAuthException(
+                message = "The router rejected the saved password. Tap Retry, or edit the router to fix it.",
+                credentialsRejected = true,
             )
         }
 
@@ -215,13 +226,14 @@ class RouterSession(
             val lockSec = (loginObj.intOrNull("login_time") ?: 60)
             val cooldownSec = maxOf(60, lockSec + 5)
             recordCooldown(pKey, cooldownSec)
+            rejectedCredsKey = pKey
             clearSession()
             val detail = if (fail2.equals("fail", ignoreCase = true) || lockSec > 0) {
                 "Account locked (${lockSec}s). Check username/password."
             } else {
                 "Invalid router credentials. Cooldown ${cooldownSec}s active."
             }
-            throw RouterAuthException(detail, lockoutRemainingSeconds = cooldownSec)
+            throw RouterAuthException(detail, lockoutRemainingSeconds = cooldownSec, credentialsRejected = true)
         }
 
         val returnedSid = loginObj.str("sessionId").ifBlank { generatedSid }
@@ -230,11 +242,13 @@ class RouterSession(
             (loginObj["success"]?.toString() == "false" && returnedSid.isBlank())
         ) {
             recordCooldown(pKey, 60)
-            throw RouterAuthException("Router rejected login", lockoutRemainingSeconds = 60)
+            rejectedCredsKey = pKey
+            throw RouterAuthException("Router rejected login", lockoutRemainingSeconds = 60, credentialsRejected = true)
         }
 
         activeProfileKey = pKey
         sessionId = returnedSid
+        rejectedCredsKey = ""
         cooldownCredsKey = ""
         cooldownUntilMs = 0L
         return returnedSid

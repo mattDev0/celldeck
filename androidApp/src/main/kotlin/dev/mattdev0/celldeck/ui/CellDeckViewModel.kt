@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.mattdev0.celldeck.domain.CellDeckRepository
-import dev.mattdev0.celldeck.domain.ConnectionStatus
 import dev.mattdev0.celldeck.model.BandLockState
 import dev.mattdev0.celldeck.model.CellLockEntry
 import dev.mattdev0.celldeck.model.RouterModel
@@ -14,11 +13,11 @@ import dev.mattdev0.celldeck.model.WifiBandConfig
 import dev.mattdev0.celldeck.platform.OkHttpRouterTransport
 import dev.mattdev0.celldeck.platform.ProfileStore
 import dev.mattdev0.celldeck.platform.WifiGatewayMonitor
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 data class OnboardingUiState(
     val hostInput: String = "192.168.0.1",
@@ -84,7 +83,6 @@ class CellDeckViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         gatewayMonitor.stop()
         repository.stopPolling()
-        super.onCleared()
     }
 
     fun onForegroundChanged(active: Boolean) {
@@ -211,6 +209,17 @@ class CellDeckViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repository.refreshHome()
         }
+    }
+
+    /** Retries after the router rejected the saved password (automatic logins are paused). */
+    fun retryConnection() {
+        viewModelScope.launch {
+            repository.retryConnection()
+        }
+    }
+
+    fun editActiveRouter() {
+        repository.activeProfile.value?.let { openAddRouter(editProfile = it) }
     }
 
     fun refreshSignal() {

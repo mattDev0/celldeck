@@ -26,93 +26,13 @@ final class CellDeckStore: ObservableObject {
     @Published var mismatch: RouterMismatch?
     @Published var status: ConnectionStatus = .needsSetup
     @Published var statusMessage: String?
-    @Published var capabilities = RouterCapabilities(
-        bandLockSupported: false,
-        cellLockSupported: false,
-        smsSupported: true,
-        bandLockProbed: false,
-        cellLockProbed: false
-    )
-    @Published var dashboard = DashboardState(
-        networkType: "",
-        networkModeCode: "",
-        networkModeLabel: "",
-        operatorName: "",
-        signalLevel: 0,
-        simPresent: true,
-        mobileDataEnabled: false,
-        wanIp: "",
-        lanIp: "",
-        onlineDuration: "",
-        uptimeSeconds: 0,
-        lteBands: "",
-        nrBand: "",
-        totalBandwidthLabel: "",
-        lteRsrpDbm: nil,
-        nrRsrpDbm: nil,
-        nrSinrDb: nil,
-        lteSinrDb: nil,
-        downMbps: 0,
-        upMbps: 0,
-        sessionRxBytes: 0,
-        sessionTxBytes: 0,
-        monthlyTotalMb: nil,
-        wifi24Enabled: false,
-        wifi5Enabled: false,
-        wifi24Ssid: "",
-        wifi5Ssid: "",
-        connectedCount: 0,
-        temperatureC: nil,
-        cpuPercent: nil,
-        memoryFreeKb: nil,
-        memoryTotalKb: nil,
-        deviceInfo: DeviceHardwareInfo(
-            boardType: "",
-            iduModel: "",
-            firmwareVersion: "",
-            hardwareVersion: "",
-            iduFirmwareVersion: "",
-            iduHardwareVersion: "",
-            moduleType: "",
-            imei: "",
-            imsi: "",
-            iccid: "",
-            eid: "",
-            simSlot: "",
-            deviceSn: "",
-            linkSpeedMbps: ""
-        ),
-        lastUpdatedMs: 0
-    )
-    @Published var signal = SignalState(
-        networkType: "",
-        networkModeCode: "",
-        networkModeLabel: "",
-        operatorName: "",
-        lte: RadioMetrics(
-            band: "", bandwidthMhz: "", rsrpDbm: nil, rsrqDb: nil, sinrDb: nil, rssiDbm: nil,
-            pci: "", earfcnOrArfcn: "", enbId: "", cellId: "", cqi: "", dlMcs: "", ulMcs: "",
-            dlQam: "", ulQam: "", rank: "", bler: "", mimo: ""
-        ),
-        nr: RadioMetrics(
-            band: "", bandwidthMhz: "", rsrpDbm: nil, rsrqDb: nil, sinrDb: nil, rssiDbm: nil,
-            pci: "", earfcnOrArfcn: "", enbId: "", cellId: "", cqi: "", dlMcs: "", ulMcs: "",
-            dlQam: "", ulQam: "", rank: "", bler: "", mimo: ""
-        ),
-        neighbours: []
-    )
+    @Published var capabilities = CellDeckDefaults.shared.capabilities
+    @Published var dashboard = CellDeckDefaults.shared.dashboard
+    @Published var signal = CellDeckDefaults.shared.signal
     @Published var devices: [ClientDevice] = []
-    @Published var wifi = WifiState(band24: nil, band5: nil)
-    @Published var sms = SmsBoxState(inbox: [], outbox: [], unreadCount: 0, inboxFull: false, outboxFull: false)
-    @Published var diagnostics = DiagnosticState(
-        mode: .ping,
-        targetHost: "8.8.8.8",
-        pingCount: 4,
-        running: false,
-        rawOutput: "",
-        summary: nil,
-        errorMessage: nil
-    )
+    @Published var wifi = CellDeckDefaults.shared.wifi
+    @Published var sms = CellDeckDefaults.shared.sms
+    @Published var diagnostics = CellDeckDefaults.shared.diagnostics
     @Published var bandLock: BandLockState?
     @Published var cellLock: CellLockState?
     @Published var banner: String?
@@ -137,8 +57,9 @@ final class CellDeckStore: ObservableObject {
         monitor.start()
 
         Task {
-            try? await bridge.initialize()
-            if activeProfile == nil {
+            // Use the returned flag: the activeProfile observer may not have delivered yet.
+            let hasActiveRouter = (try? await bridge.initialize())?.boolValue ?? false
+            if !hasActiveRouter {
                 probeOnboardingHost("192.168.0.1")
             } else {
                 try? await bridge.refreshHome()
@@ -302,6 +223,15 @@ final class CellDeckStore: ObservableObject {
     }
 
     func refreshNow() { Task { try? await bridge.refreshHome() } }
+
+    /// Retries after the router rejected the saved password (automatic logins are paused until then).
+    func retryConnection() { Task { try? await bridge.retryConnection() } }
+
+    func editActiveRouter() {
+        guard let profile = activeProfile else { return }
+        openAddRouter(editProfile: profile)
+    }
+
     func refreshSignal() { Task { try? await bridge.refreshSignal() } }
     func refreshWifi() { Task { _ = try? await bridge.refreshWifi() } }
     func refreshSms() { Task { _ = try? await bridge.refreshSms() } }
@@ -352,7 +282,7 @@ final class CellDeckStore: ObservableObject {
     }
 
     func markSmsRead(_ index: Int32) {
-        Task { try? await bridge.markSmsRead(index: index) }
+        Task { _ = try? await bridge.markSmsRead(index: index) }
     }
 
     func deleteSms(index: Int32?, isOutbox: Bool, deleteAll: Bool = false) {

@@ -7,10 +7,13 @@ import dev.mattdev0.celldeck.domain.ProfilePersistence
 import dev.mattdev0.celldeck.domain.RouterIdentityProbe
 import dev.mattdev0.celldeck.domain.RouterSession
 import dev.mattdev0.celldeck.domain.SpeedEstimator
+import dev.mattdev0.celldeck.model.BandLockState
+import dev.mattdev0.celldeck.model.CellLockEntry
 import dev.mattdev0.celldeck.model.DashboardState
 import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.RouterProfile
+import dev.mattdev0.celldeck.model.WifiBandConfig
 import dev.mattdev0.celldeck.net.HttpResponse
 import dev.mattdev0.celldeck.net.JsonSanitizer
 import dev.mattdev0.celldeck.net.RouterAuthException
@@ -44,6 +47,7 @@ private class FakeRouterTransport : RouterHttpTransport {
     var loginAttempts = 0
     var writeTokensIssued = 0
     var failNextWithNoAuth = false
+    var rejectWrites = false
     var currentNetworkMode = "C"
     val recordedPosts = mutableListOf<Pair<Int, String>>()
 
@@ -89,6 +93,11 @@ private class FakeRouterTransport : RouterHttpTransport {
         if (sid != activeSid || failNextWithNoAuth) {
             failNextWithNoAuth = false
             return ok("""{"success":false,"cmd":$cmd,"message":"NO_AUTH"}""")
+        }
+
+        if (rejectWrites && method == "POST" && cmd != 233) {
+            // Some firmware sends "success" as a string; it must still count as a failure.
+            return ok("""{"success":"false","cmd":$cmd,"message":"BUSY"}""")
         }
 
         if (cmd == 233) {
@@ -280,7 +289,7 @@ class SessionAndRepositoryTest {
         }
         val bridge = CellDeckIosBridge(transport, persistence)
 
-        bridge.initialize()
+        assertTrue(bridge.initialize())
         bridge.refreshHome()
 
         val dashDeferred = CompletableDeferred<DashboardState>()
@@ -302,9 +311,89 @@ class SessionAndRepositoryTest {
 
         val probeRes = bridge.probeHost("192.168.0.1")
         assertNotNull(probeRes.probe)
-        assertEquals(RouterModel.X17U, probeRes.probe?.model)
+        assertEquals(RouterModel.X17U, probeRes.probe.model)
 
         sub.close()
         bridge.dispose()
+    }
+
+    private fun x17uRepo(
+        transport: FakeRouterTransport,
+        password: String = "admin",
+        now: () -> Long = { 5_000L },
+    ): Pair<CellDeckRepository, CoroutineScope> {
+        val profile = RouterProfile("x17u", "MTN X17U", "192.168.0.1", "admin", password, RouterModel.X17U)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val repo = CellDeckRepository(transport, InMemoryPersistence(listOf(profile), "x17u"), scope, now)
+        return repo to scope
+    }
+
+    @Test
+    fun rejectedPasswordPausesAutomaticLoginsUntilRetry() = runTest {
+        val transport = FakeRouterTransport()
+        var now = 1_000L
+        val (repo, scope) = x17uRepo(transport, password = "wrong", now = { now })
+        repo.initialize()
+
+        repo.refreshHome()
+        assertEquals(1, transport.loginAttempts)
+        assertEquals(ConnectionStatus.LOCKOUT_COOLDOWN, repo.connectionStatus.value)
+
+        // Long after the cooldown, polling and other screens must not retry the rejected password.
+        now += 3_600_000L
+        repo.refreshHome()
+        repo.refreshSignal()
+        assertEquals(1, transport.loginAttempts)
+        assertEquals(ConnectionStatus.AUTH_ERROR, repo.connectionStatus.value)
+
+        // An explicit Retry tries exactly once more.
+        repo.retryConnection()
+        assertEquals(2, transport.loginAttempts)
+
+        // Saving the corrected password reconnects.
+        val fixed = repo.activeProfile.value!!.copy(password = "admin")
+        assertTrue(repo.saveAndSelectProfile(fixed).isSuccess)
+        assertEquals(ConnectionStatus.CONNECTED, repo.connectionStatus.value)
+        scope.cancel()
+    }
+
+    @Test
+    fun failedActionsReportTheReasonInTheBanner() = runTest {
+        val transport = FakeRouterTransport()
+        val (repo, scope) = x17uRepo(transport)
+        repo.initialize()
+        repo.refreshHome()
+        transport.rejectWrites = true
+
+        assertTrue(repo.setNetworkMode("4").isFailure)
+        assertEquals("Couldn't change network mode: BUSY", repo.actionBanner.value)
+        assertEquals("C", transport.currentNetworkMode)
+
+        assertTrue(repo.rebootRouter().isFailure)
+        assertEquals("Couldn't reboot the router: BUSY", repo.actionBanner.value)
+        scope.cancel()
+    }
+
+    @Test
+    fun invalidWritesNeverReachTheRouter() = runTest {
+        val transport = FakeRouterTransport()
+        val (repo, scope) = x17uRepo(transport)
+        repo.initialize()
+        repo.refreshHome()
+        val postsBefore = transport.recordedPosts.size
+
+        val weakWifi = WifiBandConfig(
+            is5GHz = true, enabled = true, ssid = "Home", password = "short",
+            broadcastSsid = true, authType = "2", wifiSames = "0", wifiWmm = "1",
+        )
+        assertTrue(repo.saveWifiConfig(weakWifi).isFailure)
+        assertTrue(repo.saveBandLock(BandLockState(band5gEnabled = true, supported5gBands = listOf(78))).isFailure)
+        assertTrue(
+            repo.saveCellLock(isNr = false, enabled = true, entries = listOf(CellLockEntry(freq = "abc", pci = "1")))
+                .isFailure,
+        )
+        assertEquals(postsBefore, transport.recordedPosts.size)
+        assertEquals("Couldn't apply cell lock: EARFCN must be a number", repo.actionBanner.value)
+        scope.cancel()
     }
 }

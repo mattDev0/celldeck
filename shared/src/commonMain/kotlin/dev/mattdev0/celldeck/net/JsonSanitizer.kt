@@ -1,7 +1,6 @@
 package dev.mattdev0.celldeck.net
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -64,11 +63,5 @@ object JsonSanitizer {
         val cleaned = sanitize(raw).trim()
         if (!cleaned.startsWith("{")) return null
         return runCatching { json.parseToJsonElement(cleaned).jsonObject }.getOrNull()
-    }
-
-    fun parseElementOrNull(raw: String): JsonElement? {
-        val cleaned = sanitize(raw).trim()
-        if (cleaned.isEmpty()) return null
-        return runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
     }
 }

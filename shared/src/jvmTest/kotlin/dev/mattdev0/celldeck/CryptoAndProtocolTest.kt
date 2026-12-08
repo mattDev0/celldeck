@@ -5,9 +5,12 @@ import dev.mattdev0.celldeck.crypto.Md5
 import dev.mattdev0.celldeck.crypto.Sha256
 import dev.mattdev0.celldeck.domain.BandLockCodec
 import dev.mattdev0.celldeck.domain.ClientMerger
+import dev.mattdev0.celldeck.domain.InputRules
 import dev.mattdev0.celldeck.domain.PingTraceParser
 import dev.mattdev0.celldeck.domain.SmsCodec
 import dev.mattdev0.celldeck.domain.WifiQrFormatter
+import dev.mattdev0.celldeck.model.BandLockState
+import dev.mattdev0.celldeck.model.CellLockEntry
 import dev.mattdev0.celldeck.model.ConnectionInterface
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.WifiBandConfig
@@ -20,6 +23,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CryptoAndProtocolTest {
@@ -118,6 +122,36 @@ class CryptoAndProtocolTest {
             wifiWmm = "1",
         )
         assertEquals("WIFI:T:SAE;S:Home\\;Net\\\\5G;P:pass\\;word;;", WifiQrFormatter.format(cfg))
+
+        val hidden = cfg.copy(ssid = "Say \"hi\"", password = "12345678", broadcastSsid = false, authType = "2")
+        assertEquals("WIFI:T:WPA;S:Say \\\"hi\\\";P:12345678;H:true;;", WifiQrFormatter.format(hidden))
+    }
+
+    @Test
+    fun inputRulesRejectValuesTheRouterWouldBreakOn() {
+        assertNull(InputRules.ssidError("Home 5G"))
+        assertNotNull(InputRules.ssidError("   "))
+        assertNotNull(InputRules.ssidError("x".repeat(33)))
+
+        assertNull(InputRules.wifiPasswordError("2", "12345678"))
+        assertNull(InputRules.wifiPasswordError("2", "a".repeat(63)))
+        assertNull(InputRules.wifiPasswordError("2", "0123456789abcdef".repeat(4)))
+        assertNull(InputRules.wifiPasswordError("0", ""))
+        assertNotNull(InputRules.wifiPasswordError("2", "1234567"))
+        assertNotNull(InputRules.wifiPasswordError("4", "z".repeat(64)))
+        assertNotNull(InputRules.wifiPasswordError("2", "pässwörd123"))
+
+        assertNull(InputRules.bandLockError(BandLockState(band5gEnabled = true, locked5gBands = setOf(78))))
+        assertNull(InputRules.bandLockError(BandLockState()))
+        assertNotNull(InputRules.bandLockError(BandLockState(band4gEnabled = true)))
+
+        val nrCell = CellLockEntry(band = "n78", freq = "627264", pci = "1007")
+        assertNull(InputRules.cellLockError(isNr = true, enabled = true, entries = listOf(nrCell)))
+        assertNull(InputRules.cellLockError(isNr = false, enabled = false, entries = emptyList()))
+        val badLtePci = CellLockEntry(freq = "1300", pci = "504")
+        assertNotNull(InputRules.cellLockError(isNr = false, enabled = true, entries = listOf(badLtePci)))
+        val missingBand = CellLockEntry(band = "", freq = "627264", pci = "1")
+        assertNotNull(InputRules.cellLockError(isNr = true, enabled = true, entries = listOf(missingBand)))
     }
 
     @Test

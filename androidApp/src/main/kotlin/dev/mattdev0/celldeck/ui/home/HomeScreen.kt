@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -40,41 +43,43 @@ import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.mattdev0.celldeck.domain.ConnectionStatus
+import dev.mattdev0.celldeck.domain.InputRules
 import dev.mattdev0.celldeck.domain.WifiQrFormatter
 import dev.mattdev0.celldeck.model.DashboardState
 import dev.mattdev0.celldeck.model.DiagnosticState
@@ -86,6 +91,7 @@ import dev.mattdev0.celldeck.model.RouterProfile
 import dev.mattdev0.celldeck.model.WifiBandConfig
 import dev.mattdev0.celldeck.model.WifiState
 import dev.mattdev0.celldeck.platform.generateQrImageBitmap
+import dev.mattdev0.celldeck.ui.components.ConfirmDialog
 import dev.mattdev0.celldeck.ui.components.DeckCard
 import dev.mattdev0.celldeck.ui.components.MetricKeyValue
 import dev.mattdev0.celldeck.ui.components.MobileDataConfirmDialog
@@ -95,7 +101,10 @@ import dev.mattdev0.celldeck.ui.components.RebootConfirmDialog
 import dev.mattdev0.celldeck.ui.components.formatBytesHuman
 import dev.mattdev0.celldeck.ui.components.formatMbHuman
 import dev.mattdev0.celldeck.ui.components.formatMbps
+import dev.mattdev0.celldeck.ui.components.formatMs
 import dev.mattdev0.celldeck.ui.components.formatUptimeSeconds
+import dev.mattdev0.celldeck.ui.components.rememberCopySecret
+import dev.mattdev0.celldeck.ui.components.rememberExpandedSheetState
 import dev.mattdev0.celldeck.ui.components.rsrpColor
 import dev.mattdev0.celldeck.ui.components.sinrColor
 import dev.mattdev0.celldeck.ui.theme.MonospaceOutputStyle
@@ -115,13 +124,15 @@ fun HomeScreen(
     diagnostics: DiagnosticState,
     busyAction: Boolean,
     onRefresh: () -> Unit,
+    onRetryLogin: () -> Unit,
+    onEditRouter: () -> Unit,
     onSelectProfile: (String) -> Unit,
     onOpenAddRouter: () -> Unit,
     onAddDetectedRouter: (RouterMismatch) -> Unit,
     onToggleMobileData: (Boolean) -> Unit,
     onSetNetworkMode: (String) -> Unit,
     onLoadWifi: () -> Unit,
-    onToggleWifiBand: (WifiBandConfig, Boolean) -> Unit,
+    onSaveWifi: (WifiBandConfig) -> Unit,
     onRunQuickPing: (String) -> Unit,
     onStopPing: () -> Unit,
     onOpenFullPingTrace: () -> Unit,
@@ -236,12 +247,19 @@ fun HomeScreen(
 
         // Auth / Offline Status Banner (hidden when mismatch banner is active)
         if (mismatch == null && status != ConnectionStatus.CONNECTED && statusMessage != null) {
+            val loginProblem = status == ConnectionStatus.AUTH_ERROR || status == ConnectionStatus.LOCKOUT_COOLDOWN
             DeckCard(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
                 Text(
                     text = statusMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
+                if (loginProblem) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = onRetryLogin) { Text("Retry") }
+                        OutlinedButton(onClick = onEditRouter) { Text("Edit password") }
+                    }
+                }
             }
         }
 
@@ -257,7 +275,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PillBadge(
-                        text = dashboard.networkType.ifBlank { status.name.replace('_', ' ') },
+                        text = dashboard.networkType.ifBlank { status.label },
                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         icon = Icons.Rounded.SignalCellularAlt,
@@ -453,7 +471,7 @@ fun HomeScreen(
             )
 
             QuickActionTile(
-                title = "Wi-Fi & QR",
+                title = "Wi-Fi",
                 subtitle = buildString {
                     if (dashboard.wifi5Enabled) append("5G")
                     if (dashboard.wifi24Enabled && dashboard.wifi5Enabled) append(" + ")
@@ -622,19 +640,19 @@ fun HomeScreen(
         }
     }
 
-    // Quick Wi-Fi & QR Sheet
     if (showWifiSheet) {
-        QuickWifiQrSheet(
+        WifiSheet(
             wifiState = wifiState,
             busy = busyAction,
-            onToggleBand = onToggleWifiBand,
+            onReload = onLoadWifi,
+            onSave = onSaveWifi,
             onDismiss = { showWifiSheet = false },
         )
     }
 
     // Quick Ping Sheet
     if (showQuickPingSheet) {
-        val pingSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val pingSheetState = rememberExpandedSheetState()
         ModalBottomSheet(
             sheetState = pingSheetState,
             onDismissRequest = {
@@ -663,7 +681,7 @@ fun HomeScreen(
 
                 diagnostics.summary?.let { s ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        s.avgMs?.let { PillBadge("Avg ${String.format("%.1f", it)} ms") }
+                        s.avgMs?.let { PillBadge("Avg ${formatMs(it)}") }
                         PillBadge("${s.lossPercent}% loss")
                         PillBadge("${s.received}/${s.transmitted} rx")
                     }
@@ -799,144 +817,193 @@ private fun QuickActionTile(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QuickWifiQrSheet(
+private fun WifiSheet(
     wifiState: WifiState,
     busy: Boolean,
-    onToggleBand: (WifiBandConfig, Boolean) -> Unit,
+    onReload: () -> Unit,
+    onSave: (WifiBandConfig) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val clipboard = LocalClipboardManager.current
-    var show5gQr by remember { mutableStateOf(true) }
-    val selectedBand = if (show5gQr) wifiState.band5 ?: wifiState.band24 else wifiState.band24 ?: wifiState.band5
-    val wifiSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var show5g by rememberSaveable { mutableStateOf(true) }
+    val band = if (show5g) wifiState.band5 ?: wifiState.band24 else wifiState.band24 ?: wifiState.band5
 
     ModalBottomSheet(
-        sheetState = wifiSheetState,
+        sheetState = rememberExpandedSheetState(),
         onDismissRequest = onDismiss,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Wi-Fi & Share QR", style = MaterialTheme.typography.titleLarge)
+            Text("Wi-Fi", style = MaterialTheme.typography.titleLarge)
 
-            if (wifiState.band5 == null && wifiState.band24 == null) {
-                Row(
+            if (band == null) {
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     CircularProgressIndicator()
+                    TextButton(onClick = onReload) { Text("Retry") }
                 }
-            } else {
-                wifiState.band5?.let { band ->
-                    WifiQuickToggleRow(
-                        label = "5 GHz · ${band.ssid}",
-                        enabled = band.enabled,
-                        busy = busy,
-                        onCheckedChange = { onToggleBand(band, it) },
-                    )
-                }
-                wifiState.band24?.let { band ->
-                    WifiQuickToggleRow(
-                        label = "2.4 GHz · ${band.ssid}",
-                        enabled = band.enabled,
-                        busy = busy,
-                        onCheckedChange = { onToggleBand(band, it) },
-                    )
-                }
+                return@Column
+            }
 
-                if (wifiState.band5 != null && wifiState.band24 != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = show5gQr,
-                            onClick = { show5gQr = true },
-                            label = { Text("5 GHz QR") },
-                        )
-                        FilterChip(
-                            selected = !show5gQr,
-                            onClick = { show5gQr = false },
-                            label = { Text("2.4 GHz QR") },
-                        )
-                    }
-                }
-
-                selectedBand?.let { band ->
-                    val qrBitmap = remember(band.ssid, band.password, band.authType) {
-                        generateQrImageBitmap(WifiQrFormatter.format(band), sizePx = 420)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (qrBitmap != null) {
-                                Surface(shape = RoundedCornerShape(12.dp), color = Color.White) {
-                                    Image(
-                                        bitmap = qrBitmap,
-                                        contentDescription = "Wi-Fi QR Code",
-                                        modifier = Modifier.size(180.dp).padding(10.dp),
-                                    )
-                                }
-                            }
-                            Text(band.ssid, style = MaterialTheme.typography.titleMedium)
-                            if (band.password.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = { clipboard.setText(AnnotatedString(band.password)) },
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Copy Password")
-                                }
-                            }
-                        }
-                    }
+            if (wifiState.band5 != null && wifiState.band24 != null) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    SegmentedButton(
+                        selected = show5g,
+                        onClick = { show5g = true },
+                        shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    ) { Text("5 GHz") }
+                    SegmentedButton(
+                        selected = !show5g,
+                        onClick = { show5g = false },
+                        shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    ) { Text("2.4 GHz") }
                 }
             }
+
+            WifiBandEditor(band = band, busy = busy, onSave = onSave)
         }
     }
 }
 
 @Composable
-private fun WifiQuickToggleRow(
-    label: String,
-    enabled: Boolean,
+private fun WifiBandEditor(
+    band: WifiBandConfig,
     busy: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    onSave: (WifiBandConfig) -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val bandLabel = if (band.is5GHz) "5 GHz" else "2.4 GHz"
+    val copySecret = rememberCopySecret("Wi-Fi password")
+    var radioOn by remember(band) { mutableStateOf(band.enabled) }
+    var ssid by remember(band) { mutableStateOf(band.ssid) }
+    val passwordState = remember(band) { TextFieldState(band.password) }
+    var broadcast by remember(band) { mutableStateOf(band.broadcastSsid) }
+    var showPassword by remember { mutableStateOf(false) }
+    var confirmSave by remember { mutableStateOf(false) }
+
+    val edited = band.copy(
+        enabled = radioOn,
+        ssid = ssid.trim(),
+        password = passwordState.text.toString(),
+        broadcastSsid = broadcast,
+    )
+    val ssidError = InputRules.ssidError(edited.ssid)
+    val passwordError = InputRules.wifiPasswordError(edited.authType, edited.password)
+    val changed = edited != band
+
+    DeckCard {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f),
-            ) {
-                Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Switch(
-                checked = enabled,
-                onCheckedChange = onCheckedChange,
-                enabled = !busy,
-            )
+            Text("$bandLabel network", style = MaterialTheme.typography.titleMedium)
+            Switch(checked = radioOn, onCheckedChange = { radioOn = it }, enabled = !busy)
         }
+        OutlinedTextField(
+            value = ssid,
+            onValueChange = { ssid = it },
+            label = { Text("Network name") },
+            singleLine = true,
+            isError = ssidError != null,
+            supportingText = ssidError?.let { { Text(it) } },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedSecureTextField(
+            state = passwordState,
+            label = { Text("Password") },
+            textObfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
+            isError = passwordError != null,
+            supportingText = passwordError?.let { { Text(it) } },
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (showPassword) "Hide password" else "Show password",
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Broadcast network name", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = broadcast, onCheckedChange = { broadcast = it })
+        }
+        Button(
+            onClick = { confirmSave = true },
+            enabled = changed && ssidError == null && passwordError == null && !busy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Save changes")
+        }
+    }
+
+    // The QR always reflects what is saved on the router, so it never shares an unsaved password.
+    if (band.enabled) {
+        val qrBitmap = remember(band) { generateQrImageBitmap(WifiQrFormatter.format(band), sizePx = 420) }
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Scan to join", style = MaterialTheme.typography.labelMedium)
+                if (qrBitmap != null) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = Color.White) {
+                        Image(
+                            bitmap = qrBitmap,
+                            contentDescription = "QR code to join ${band.ssid}",
+                            modifier = Modifier.size(180.dp).padding(10.dp),
+                        )
+                    }
+                }
+                Text(band.ssid, style = MaterialTheme.typography.titleMedium)
+                if (band.password.isNotBlank()) {
+                    OutlinedButton(onClick = { copySecret(band.password) }) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy password")
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmSave) {
+        val turningOff = band.enabled && !edited.enabled
+        val credentialsChanged = edited.ssid != band.ssid || edited.password != band.password
+        ConfirmDialog(
+            title = if (turningOff) "Turn off $bandLabel Wi-Fi?" else "Apply Wi-Fi changes?",
+            message = when {
+                turningOff -> "Devices on the $bandLabel network, possibly including this phone, will disconnect."
+                credentialsChanged -> "The $bandLabel network restarts. Devices must rejoin with the new name or password."
+                else -> "The $bandLabel network restarts and connected devices drop for a few seconds."
+            },
+            confirmLabel = if (turningOff) "Turn off" else "Apply",
+            destructive = turningOff,
+            onConfirm = {
+                confirmSave = false
+                onSave(edited)
+            },
+            onDismiss = { confirmSave = false },
+        )
     }
 }
 

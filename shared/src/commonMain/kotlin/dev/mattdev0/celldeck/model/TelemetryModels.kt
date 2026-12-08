@@ -6,7 +6,6 @@ data class DashboardState(
     val networkModeLabel: String = "",
     val operatorName: String = "",
     val signalLevel: Int = 0,
-    val simPresent: Boolean = true,
     val mobileDataEnabled: Boolean = false,
     val wanIp: String = "",
     val lanIp: String = "",

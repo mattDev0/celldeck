@@ -43,6 +43,11 @@ final class KeychainProfileStore: IosProfilePersistence {
     }
 
     func saveProfiles(profiles: [RouterProfile], activeId: String?) async throws {
+        // Forget the passwords of routers that were removed.
+        let keptIds = Set(profiles.map { $0.id })
+        for staleId in storedIds() where !keptIds.contains(staleId) {
+            deletePassword(for: staleId)
+        }
         let metas = profiles.map { p -> StoredProfileMeta in
             writePassword(p.password, for: p.id)
             return StoredProfileMeta(
@@ -64,6 +69,23 @@ final class KeychainProfileStore: IosProfilePersistence {
         } else {
             defaults.removeObject(forKey: activeIdKey)
         }
+    }
+
+    private func storedIds() -> [String] {
+        guard let data = defaults.data(forKey: profilesKey),
+              let metas = try? JSONDecoder().decode([StoredProfileMeta].self, from: data) else {
+            return []
+        }
+        return metas.map { $0.id }
+    }
+
+    private func deletePassword(for accountId: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: accountId,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 
     private func writePassword(_ password: String, for accountId: String) {

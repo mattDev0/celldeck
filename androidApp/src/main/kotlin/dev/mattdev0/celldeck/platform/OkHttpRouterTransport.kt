@@ -11,6 +11,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.SocketFactory
@@ -46,13 +50,19 @@ class OkHttpRouterTransport : RouterHttpTransport {
 
             try {
                 client.newCall(request).execute().use { response ->
-                    val respBody = response.body?.string().orEmpty()
-                    HttpResponse(statusCode = response.code, body = respBody)
+                    HttpResponse(statusCode = response.code, body = response.body.string())
                 }
             } catch (e: IOException) {
-                throw RouterNetworkException(e.message ?: "Network error connecting to router", e)
+                throw RouterNetworkException(friendlyMessage(e, request.url.host), e)
             }
         }
+
+    private fun friendlyMessage(e: IOException, host: String): String = when (e) {
+        is SocketTimeoutException -> "Router at $host timed out"
+        is ConnectException, is NoRouteToHostException -> "Can't reach the router at $host. Are you on its Wi-Fi?"
+        is UnknownHostException -> "Unknown router address $host"
+        else -> e.message ?: "Network error talking to the router"
+    }
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

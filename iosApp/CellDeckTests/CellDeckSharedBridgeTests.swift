@@ -67,6 +67,36 @@ final class CellDeckSharedBridgeTests: XCTestCase {
         XCTAssertEqual(x20Modes, ["1E", "C", "10", "4", "6"])
     }
 
+    func testValidationAndDefaultsAreVisibleToSwift() {
+        XCTAssertNil(InputRules.shared.ssidError(ssid: "Home 5G"))
+        XCTAssertNotNil(InputRules.shared.ssidError(ssid: "   "))
+        XCTAssertNil(InputRules.shared.wifiPasswordError(authType: "2", password: "12345678"))
+        XCTAssertNotNil(InputRules.shared.wifiPasswordError(authType: "2", password: "short"))
+        let badPci = CellLockEntry(band: "", freq: "1300", pci: "504")
+        XCTAssertNotNil(InputRules.shared.cellLockError(isNr: false, enabled: true, entries: [badPci]))
+        XCTAssertEqual(CellDeckDefaults.shared.dashboard.wanIp, "")
+        XCTAssertEqual(ConnectionStatus.authError.label, "Login failed")
+    }
+
+    func testInitializeReportsWhetherARouterIsActive() async throws {
+        let persistence = MockIosPersistence()
+        let fresh = CellDeckIosBridge(transport: MockIosTransport(), persistence: persistence)
+        let freshHasRouter = try await fresh.initialize()
+        fresh.dispose()
+        XCTAssertFalse(freshHasRouter.boolValue)
+
+        let profile = RouterProfile(
+            id: "1", name: "MTN X17U", host: "192.168.0.1",
+            username: "admin", password: "admin", model: .x17u,
+            deviceSn: "SN123", operatorName: "MTN-NG", iduModel: "ZLT W154R PLUS"
+        )
+        persistence.snapshot = SavedProfilesSnapshot(profiles: [profile], activeId: "1")
+        let restored = CellDeckIosBridge(transport: MockIosTransport(), persistence: persistence)
+        defer { restored.dispose() }
+        let restoredHasRouter = try await restored.initialize()
+        XCTAssertTrue(restoredHasRouter.boolValue)
+    }
+
     func testBridgeProbeAndNetworkModeSwitch() async throws {
         let transport = MockIosTransport()
         let persistence = MockIosPersistence()

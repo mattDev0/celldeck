@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.0.1)</strong></a>
+  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.1.0)</strong></a>
 </p>
 
 ## Screenshots
@@ -28,10 +28,11 @@
 
 ## Features
 
-- **Home & Quick Access:** Live 5G/4G signal summary, throughput & session/monthly data usage, Mobile Data toggle (with confirmation dialog), Network Mode switcher (`Automatic`, `5G NSA Only`, `5G SA Only`, `4G Only`, `3G/4G Only` depending on hardware), Wi-Fi & Share QR sheet, Quick Ping (`8.8.8.8`), Reboot (with confirmation dialog), and conditional Band / Cell Lock (hidden automatically on restricted accounts).
-- **Signal:** Full 5G NR & 4G LTE anchor radio metrics (RSRP, SINR, RSRQ, RSSI, PCI, frequency, CQI, Rank, MCS, QAM, BLER, MIMO, eNodeB, Cell ID), Neighbour Cells, and Network Mode controls.
+- **Home & Quick Access:** Live 5G/4G signal summary, throughput and session/monthly data usage, Mobile Data toggle, Network Mode switcher (`Automatic`, `5G NSA Only`, `5G SA Only`, `4G Only`, `3G/4G Only` depending on hardware), Wi-Fi (turn each band on or off, rename it, change its password, hide it, share a join QR code), Quick Ping (`8.8.8.8`), Reboot, and a Band / Cell Lock shortcut. If the router rejects the saved password, Home offers **Retry** and **Edit password** instead of retrying in the background.
+- **Signal:** Full 5G NR & 4G LTE anchor radio metrics (RSRP, SINR, RSRQ, RSSI, PCI, frequency, CQI, Rank, MCS, QAM, BLER, MIMO, eNodeB, Cell ID), Neighbour Cells, Network Mode, 4G/5G band lock, and 5G/4G physical cell lock (hidden automatically on restricted accounts).
 - **Devices:** Connected client list grouped by `5 GHz`, `2.4 GHz`, and `LAN`.
-- **Tools:** `Ping & Trace` diagnostics, `SMS` inbox, `Wi-Fi & QR` settings & sharing, and `Router` profiles (auto-detected or manually added with Keychain / DataStore credential storage).
+- **Tools:** `Ping & Trace` diagnostics, `SMS` inbox, and `Router` profiles (auto-detected or added manually).
+- **Safe by default:** confirmations before anything that drops the connection, input checks before values reach the router, and saved passwords kept in the iOS Keychain or encrypted with an Android Keystore key.
 
 ## Supported Routers
 
@@ -43,10 +44,10 @@ Auto-detects ZLT CGI routers on the local gateway (`192.168.0.1` or current Wi-F
 
 ## Download & Install
 
-Grab the binaries from the [v1.0.1 release](https://github.com/mattDev0/celldeck/releases/latest):
+Grab the binaries from the [latest release](https://github.com/mattDev0/celldeck/releases/latest):
 
-- **Android (`CellDeck-1.0.1.apk`):** Requires Android 8.0+ (API 26+). Download and install directly.
-- **iOS (`CellDeck-1.0.1.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
+- **Android (`CellDeck-1.1.0.apk`):** Requires Android 8.0+ (API 26+). If v1.0.x is installed, uninstall it first: 1.1.0 is the first build signed with the permanent release key.
+- **iOS (`CellDeck-1.1.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
 
 ## Project Structure & Build
 
@@ -62,3 +63,13 @@ Grab the binaries from the [v1.0.1 release](https://github.com/mattDev0/celldeck
 ./gradlew :shared:assembleCellDeckSharedReleaseXCFramework
 xcodegen generate --spec iosApp/project.yml
 ```
+
+## Releasing
+
+The version lives in `gradle.properties` (`celldeck.versionName` / `celldeck.versionCode`) and must match `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` in `iosApp/project.yml`; CI fails if they differ.
+
+1. Bump both files and add a section for the version to `CHANGELOG.md`.
+2. Push a tag: `git tag -a v1.2.0 -m "CellDeck 1.2.0" && git push origin v1.2.0`.
+3. The **Build & Release** workflow tests both apps, signs the APK, builds the IPA and publishes a GitHub release with `SHA256SUMS.txt`, using the changelog section as release notes.
+
+Signing uses these repository secrets: `CELLDECK_KEYSTORE_BASE64` (the keystore, base64-encoded), `CELLDECK_KEYSTORE_PASSWORD`, `CELLDECK_KEY_ALIAS` and `CELLDECK_KEY_PASSWORD`. For a signed local build, put the same values in an untracked `keystore.properties` at the repository root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`); without it, `assembleRelease` produces an unsigned APK.

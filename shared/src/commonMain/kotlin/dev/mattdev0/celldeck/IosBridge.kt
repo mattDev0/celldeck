@@ -29,6 +29,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 interface FlowCloseable {
     fun close()
@@ -55,7 +56,24 @@ interface IosProfilePersistence {
 }
 
 /**
+ * Empty initial values for Swift, which cannot see Kotlin default arguments.
+ */
+object CellDeckDefaults {
+    val dashboard = DashboardState()
+    val signal = SignalState()
+    val capabilities = RouterCapabilities()
+    val wifi = WifiState()
+    val sms = SmsBoxState()
+    val diagnostics = DiagnosticState()
+}
+
+/**
  * Swift-friendly facade over [CellDeckRepository] without `kotlin.Result` or `Pair` in public signatures.
+ *
+ * Every call runs on one serial dispatcher, so the repository and router session are never touched
+ * by two threads at once (Swift calls arrive on the main actor while polling runs in the background).
+ * Suspend functions declare [Throws] so an unexpected Kotlin exception becomes a Swift error
+ * instead of terminating the app.
  */
 class CellDeckIosBridge(
     transport: RouterHttpTransport,
@@ -67,7 +85,8 @@ class CellDeckIosBridge(
         persistence: IosProfilePersistence,
     ) : this(transport, persistence, ::currentEpochMs)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val serial = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + serial)
     private val repository = CellDeckRepository(
         transport = transport,
         persistence = object : ProfilePersistence {
@@ -129,74 +148,100 @@ class CellDeckIosBridge(
     fun observeBanner(onEach: (String?) -> Unit): FlowCloseable =
         subscribe(repository.actionBanner, onEach)
 
-    suspend fun initialize() = repository.initialize()
+    /** Loads saved routers; returns true when one is active. */
+    @Throws(Exception::class)
+    suspend fun initialize(): Boolean = onSerial {
+        repository.initialize()
+        repository.activeProfile.value != null
+    }
 
-    fun startPolling(intervalMs: Long = 3_000L) = repository.startPolling(intervalMs)
+    fun startPolling(intervalMs: Long = 3_000L) = post { repository.startPolling(intervalMs) }
 
-    fun stopPolling() = repository.stopPolling()
+    fun stopPolling() = post { repository.stopPolling() }
 
-    fun clearBanner() = repository.clearBanner()
+    fun clearBanner() = post { repository.clearBanner() }
 
-    suspend fun probeHost(host: String): ProbeOutcome =
+    @Throws(Exception::class)
+    suspend fun probeHost(host: String): ProbeOutcome = onSerial {
         repository.probeHost(host).fold(
             onSuccess = { ProbeOutcome(probe = it) },
             onFailure = { ProbeOutcome(errorMessage = it.message ?: "Router probe failed") },
         )
-
-    suspend fun saveAndSelectProfile(profile: RouterProfile, verifyLogin: Boolean = true): ActionOutcome =
-        repository.saveAndSelectProfile(profile, verifyLogin).toOutcome("Failed to save router")
-
-    suspend fun selectProfile(profileId: String) = repository.selectProfile(profileId)
-
-    suspend fun deleteProfile(profileId: String) = repository.deleteProfile(profileId)
-
-    suspend fun onNetworkChanged(gatewayHost: String?) = repository.onNetworkChanged(gatewayHost)
-
-    suspend fun refreshHome() = repository.refreshHome()
-
-    suspend fun refreshSignal() = repository.refreshSignal()
-
-    suspend fun refreshWifi(): ActionOutcome =
-        repository.refreshWifi().map { Unit }.toOutcome("Failed to load Wi-Fi settings")
-
-    suspend fun saveWifiConfig(config: WifiBandConfig): ActionOutcome =
-        repository.saveWifiConfig(config).toOutcome("Failed to save Wi-Fi settings")
-
-    suspend fun toggleMobileData(enabled: Boolean): ActionOutcome =
-        repository.toggleMobileData(enabled).toOutcome("Failed to toggle mobile data")
-
-    suspend fun setNetworkMode(modeCode: String): ActionOutcome =
-        repository.setNetworkMode(modeCode).toOutcome("Failed to change network mode")
-
-    suspend fun rebootRouter(): ActionOutcome =
-        repository.rebootRouter().toOutcome("Failed to reboot router")
-
-    suspend fun refreshSms(): ActionOutcome =
-        repository.refreshSms().map { Unit }.toOutcome("Failed to load SMS")
-
-    suspend fun markSmsRead(index: Int) {
-        repository.markSmsRead(index)
     }
 
+    @Throws(Exception::class)
+    suspend fun saveAndSelectProfile(profile: RouterProfile, verifyLogin: Boolean = true): ActionOutcome =
+        onSerial { repository.saveAndSelectProfile(profile, verifyLogin).toOutcome("Failed to save router") }
+
+    @Throws(Exception::class)
+    suspend fun selectProfile(profileId: String) = onSerial { repository.selectProfile(profileId) }
+
+    @Throws(Exception::class)
+    suspend fun deleteProfile(profileId: String) = onSerial { repository.deleteProfile(profileId) }
+
+    @Throws(Exception::class)
+    suspend fun onNetworkChanged(gatewayHost: String?) = onSerial { repository.onNetworkChanged(gatewayHost) }
+
+    @Throws(Exception::class)
+    suspend fun refreshHome() = onSerial { repository.refreshHome() }
+
+    @Throws(Exception::class)
+    suspend fun retryConnection() = onSerial { repository.retryConnection() }
+
+    @Throws(Exception::class)
+    suspend fun refreshSignal() = onSerial { repository.refreshSignal() }
+
+    @Throws(Exception::class)
+    suspend fun refreshWifi(): ActionOutcome =
+        onSerial { repository.refreshWifi().map { }.toOutcome("Failed to load Wi-Fi settings") }
+
+    @Throws(Exception::class)
+    suspend fun saveWifiConfig(config: WifiBandConfig): ActionOutcome =
+        onSerial { repository.saveWifiConfig(config).toOutcome("Failed to save Wi-Fi settings") }
+
+    @Throws(Exception::class)
+    suspend fun toggleMobileData(enabled: Boolean): ActionOutcome =
+        onSerial { repository.toggleMobileData(enabled).toOutcome("Failed to toggle mobile data") }
+
+    @Throws(Exception::class)
+    suspend fun setNetworkMode(modeCode: String): ActionOutcome =
+        onSerial { repository.setNetworkMode(modeCode).toOutcome("Failed to change network mode") }
+
+    @Throws(Exception::class)
+    suspend fun rebootRouter(): ActionOutcome =
+        onSerial { repository.rebootRouter().toOutcome("Failed to reboot router") }
+
+    @Throws(Exception::class)
+    suspend fun refreshSms(): ActionOutcome =
+        onSerial { repository.refreshSms().map { }.toOutcome("Failed to load SMS") }
+
+    @Throws(Exception::class)
+    suspend fun markSmsRead(index: Int): ActionOutcome =
+        onSerial { repository.markSmsRead(index).toOutcome("Failed to mark SMS read") }
+
+    @Throws(Exception::class)
     suspend fun sendSms(phoneNumber: String, text: String): ActionOutcome =
-        repository.sendSms(phoneNumber, text).toOutcome("Failed to send SMS")
+        onSerial { repository.sendSms(phoneNumber, text).toOutcome("Failed to send SMS") }
 
+    @Throws(Exception::class)
     suspend fun deleteSms(index: Int?, isOutbox: Boolean, deleteAll: Boolean = false): ActionOutcome =
-        repository.deleteSms(index, isOutbox, deleteAll).toOutcome("Failed to delete SMS")
+        onSerial { repository.deleteSms(index, isOutbox, deleteAll).toOutcome("Failed to delete SMS") }
 
-    fun startPing(host: String, count: Int = 4) = repository.startPing(host, count)
+    fun startPing(host: String, count: Int = 4) = post { repository.startPing(host, count) }
 
-    fun startTraceroute(host: String) = repository.startTraceroute(host)
+    fun startTraceroute(host: String) = post { repository.startTraceroute(host) }
 
-    fun stopDiagnostic() = repository.stopDiagnostic()
+    fun stopDiagnostic() = post { repository.stopDiagnostic() }
 
-    fun clearDiagnostic() = repository.clearDiagnostic()
+    fun clearDiagnostic() = post { repository.clearDiagnostic() }
 
+    @Throws(Exception::class)
     suspend fun saveBandLock(state: BandLockState): ActionOutcome =
-        repository.saveBandLock(state).toOutcome("Failed to update band lock")
+        onSerial { repository.saveBandLock(state).toOutcome("Failed to update band lock") }
 
+    @Throws(Exception::class)
     suspend fun saveCellLock(isNr: Boolean, enabled: Boolean, entries: List<CellLockEntry>): ActionOutcome =
-        repository.saveCellLock(isNr, enabled, entries).toOutcome("Failed to update cell lock")
+        onSerial { repository.saveCellLock(isNr, enabled, entries).toOutcome("Failed to update cell lock") }
 
     fun networkModeOptions(model: RouterModel): List<NetworkModeOption> =
         NetworkModes.optionsFor(model)
@@ -205,8 +250,13 @@ class CellDeckIosBridge(
         WifiQrFormatter.format(config)
 
     fun dispose() {
-        repository.stopPolling()
         scope.cancel()
+    }
+
+    private suspend fun <T> onSerial(block: suspend () -> T): T = withContext(serial) { block() }
+
+    private fun post(block: () -> Unit) {
+        scope.launch { block() }
     }
 
     private fun <T> subscribe(flow: StateFlow<T>, onEach: (T) -> Unit): FlowCloseable {
