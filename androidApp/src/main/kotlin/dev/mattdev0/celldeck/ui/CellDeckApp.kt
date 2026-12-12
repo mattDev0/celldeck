@@ -140,7 +140,7 @@ fun CellDeckApp(viewModel: CellDeckViewModel) {
                     onToggleMobileData = viewModel::toggleMobileData,
                     onSetNetworkMode = viewModel::setNetworkMode,
                     onLoadWifi = viewModel::refreshWifi,
-                    onSaveWifi = { cfg -> viewModel.saveWifi(cfg) },
+                    onSaveWifi = viewModel::saveWifi,
                     onRunQuickPing = { host -> repo.startPing(host, count = 4) },
                     onStopPing = repo::stopDiagnostic,
                     onOpenFullPingTrace = {

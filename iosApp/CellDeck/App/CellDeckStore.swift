@@ -263,11 +263,13 @@ final class CellDeckStore: ObservableObject {
         }
     }
 
-    func saveWifi(_ config: WifiBandConfig) {
+    func saveWifi(_ config: WifiBandConfig, onDone: @escaping (ActionOutcome) -> Void) {
         Task {
             busyAction = true
-            _ = try? await bridge.saveWifiConfig(config: config)
+            let result = (try? await bridge.saveWifiConfig(config: config))
+                ?? ActionOutcome(ok: false, errorMessage: "Could not verify Wi-Fi settings")
             busyAction = false
+            onDone(result)
         }
     }
 
@@ -319,8 +321,8 @@ final class CellDeckStore: ObservableObject {
         }
     }
 
-    func networkModeOptions(for model: RouterModel) -> [NetworkModeOption] {
-        bridge.networkModeOptions(model: model)
+    func networkModeOptions(for model: RouterModel, currentCode: String) -> [NetworkModeOption] {
+        bridge.networkModeOptions(model: model, currentCode: currentCode)
     }
 
     func formatWifiQr(_ config: WifiBandConfig) -> String {

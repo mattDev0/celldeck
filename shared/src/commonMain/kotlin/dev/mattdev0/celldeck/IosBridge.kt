@@ -243,8 +243,8 @@ class CellDeckIosBridge(
     suspend fun saveCellLock(isNr: Boolean, enabled: Boolean, entries: List<CellLockEntry>): ActionOutcome =
         onSerial { repository.saveCellLock(isNr, enabled, entries).toOutcome("Failed to update cell lock") }
 
-    fun networkModeOptions(model: RouterModel): List<NetworkModeOption> =
-        NetworkModes.optionsFor(model)
+    fun networkModeOptions(model: RouterModel, currentCode: String): List<NetworkModeOption> =
+        NetworkModes.optionsFor(model, currentCode)
 
     fun formatWifiQr(config: WifiBandConfig): String =
         WifiQrFormatter.format(config)
