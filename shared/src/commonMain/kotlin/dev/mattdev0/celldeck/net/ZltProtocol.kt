@@ -72,8 +72,8 @@ data class Cmd207Data(
 )
 
 data class Cmd18Data(
-    val rxBytes: Long,
-    val txBytes: Long,
+    val rxBytes: Long?,
+    val txBytes: Long?,
     val uptimeSeconds: Long,
 )
 
@@ -149,7 +149,8 @@ object ZltProtocol {
             networkType = cmd113?.str("network_type_str").orEmpty(),
             signalLevel = cmd113?.intOrNull("signal_lvl") ?: 0,
             firmwareVersion = cmd113?.str("fake_version").orEmpty()
-                .ifBlank { cmd80.str("displayedVersion") },
+                .ifBlank { cmd80.str("displayedVersion") }
+                .ifBlank { cmd80.str("version") },
             deviceSn = cmd80.str("device_sn"),
             webLogoPath = logo,
             simPresent = simStatus != "0",
@@ -271,7 +272,9 @@ object ZltProtocol {
             hardwareInfo = DeviceHardwareInfo(
                 boardType = obj.str("board_type").ifBlank { obj.str("real_device") },
                 iduModel = obj.str("idu_dev_type"),
-                firmwareVersion = obj.str("real_fwversion").ifBlank { obj.str("fake_version") },
+                firmwareVersion = obj.str("real_fwversion")
+                    .ifBlank { obj.str("fake_version") }
+                    .ifBlank { obj.str("version") },
                 hardwareVersion = obj.str("hwversion"),
                 iduFirmwareVersion = obj.str("idu_firmware_version"),
                 iduHardwareVersion = obj.str("idu_hardware_version"),
@@ -279,20 +282,20 @@ object ZltProtocol {
                 imei = obj.str("module_imei"),
                 imsi = obj.str("IMSI"),
                 iccid = obj.str("ICCID"),
-                eid = obj.str("eid"),
+                eid = obj.str("eid").ifBlank { obj.str("EID") },
                 simSlot = obj.str("sim_slot"),
                 deviceSn = obj.str("device_sn"),
-                linkSpeedMbps = obj.str("negotiatton_speed"),
+                linkSpeedMbps = obj.str("negotiatton_speed").ifBlank { obj.str("eth_negotiation_rate") },
             ),
         )
     }
 
     fun parseCmd18(obj: JsonObject): Cmd18Data {
-        val rx = obj.longOrNull("rxBytes") ?: obj.longOrNull("wanRxBytes") ?: 0L
-        val tx = obj.longOrNull("txBytes") ?: obj.longOrNull("wanTxBytes") ?: 0L
+        val rx = obj.longOrNull("rxBytes") ?: obj.longOrNull("wanRxBytes") ?: obj.longOrNull("wan_rx_bytes")
+        val tx = obj.longOrNull("txBytes") ?: obj.longOrNull("wanTxBytes") ?: obj.longOrNull("wan_tx_bytes")
         return Cmd18Data(
-            rxBytes = rx,
-            txBytes = tx,
+            rxBytes = rx?.takeIf { it >= 0 },
+            txBytes = tx?.takeIf { it >= 0 },
             uptimeSeconds = obj.longOrNull("uptime") ?: 0L,
         )
     }
@@ -343,6 +346,19 @@ object ZltProtocol {
         return result
     }
 
+    fun parseCmd1004(obj: JsonObject): List<NeighbourCell> =
+        parseNeighbourRows(obj.str("lte_info"), "4G LTE") +
+            parseNeighbourRows(obj.str("nr_info"), "5G NR")
+
+    private fun parseNeighbourRows(rows: String, rat: String): List<NeighbourCell> =
+        rows.split(';').mapNotNull { row ->
+            val columns = row.split(',').map(String::trim)
+            if (columns.size != 5) return@mapNotNull null
+            val (frequency, pci, rsrp) = columns
+            if (frequency.toIntOrNull() == null && pci.toIntOrNull() == null) return@mapNotNull null
+            NeighbourCell(rat = rat, pci = pci, rsrpDbm = rsrp.toIntOrNull(), frequency = frequency)
+        }
+
     fun parseWifiConfig(obj: JsonObject, is5GHz: Boolean): WifiBandConfig {
         val rawSsid = obj.str("ssid")
         val decodedSsid = Base64Codec.decodeOrOriginal(rawSsid)
@@ -352,21 +368,25 @@ object ZltProtocol {
             ssid = decodedSsid,
             password = obj.str("key"),
             broadcastSsid = obj.str("broadcast") != "0",
-            authType = obj.str("authenticationType").ifBlank { "2" },
+            authType = obj.str("authenticationType"),
             wifiSames = obj.str("wifiSames").ifBlank { "0" },
             wifiWmm = obj.str("wifiwmm").ifBlank { "1" },
             channel = if (is5GHz) obj.str("wifi5Channel") else obj.str("wifi24Channel"),
         )
     }
 
-    fun buildWifiSaveExtra(config: WifiBandConfig): Map<String, JsonElement> = buildMap {
+    fun buildWifiSaveExtra(
+        config: WifiBandConfig,
+        includeWifiSames: Boolean = true,
+        includeWifiWmm: Boolean = true,
+    ): Map<String, JsonElement> = buildMap {
         put("wifiOpen", JsonPrimitive(if (config.enabled) "1" else "0"))
         put("ssid", JsonPrimitive(Base64Codec.encode(config.ssid)))
         put("key", JsonPrimitive(config.password))
         put("broadcast", JsonPrimitive(if (config.broadcastSsid) "1" else "0"))
         put("authenticationType", JsonPrimitive(config.authType))
-        put("wifiSames", JsonPrimitive(config.wifiSames))
-        put("wifiwmm", JsonPrimitive(config.wifiWmm))
+        if (includeWifiSames) put("wifiSames", JsonPrimitive(config.wifiSames))
+        if (includeWifiWmm) put("wifiwmm", JsonPrimitive(config.wifiWmm))
     }
 
     fun formatBands(raw: String, prefix: String): String {

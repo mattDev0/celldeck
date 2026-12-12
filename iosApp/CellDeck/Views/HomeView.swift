@@ -437,6 +437,22 @@ private struct WifiSheet: View {
     @EnvironmentObject private var store: CellDeckStore
     @Environment(\.dismiss) private var dismiss
     @State private var show5g = true
+    @State private var saveOutcome: ActionOutcome?
+    @State private var saveAttempt = 0
+
+    private var verifiesSave: Bool {
+        store.activeProfile?.model.commands.wifiConfigStatus != nil
+    }
+
+    private func clearSaveOutcome() {
+        saveAttempt += 1
+        saveOutcome = nil
+    }
+
+    private func reload() {
+        clearSaveOutcome()
+        store.refreshWifi()
+    }
 
     private var selectedBand: WifiBandConfig? {
         show5g ? (store.wifi.band5 ?? store.wifi.band24) : (store.wifi.band24 ?? store.wifi.band5)
@@ -449,7 +465,7 @@ private struct WifiSheet: View {
                     if store.wifi.band5 == nil && store.wifi.band24 == nil {
                         VStack(spacing: 12) {
                             ProgressView()
-                            Button("Retry") { store.refreshWifi() }
+                            Button("Retry", action: reload)
                                 .buttonStyle(.bordered)
                         }
                         .padding(.vertical, 32)
@@ -460,10 +476,20 @@ private struct WifiSheet: View {
                                 Text("2.4 GHz").tag(false)
                             }
                             .pickerStyle(.segmented)
+                            .onChange(of: show5g) { _, _ in clearSaveOutcome() }
                         }
                         if let band = selectedBand {
                             // A new identity resets the editor's fields whenever the router reports new settings.
-                            WifiBandEditor(band: band)
+                            WifiBandEditor(
+                                band: band,
+                                shared: verifiesSave && band.wifiSames == "1",
+                                saveOutcome: verifiesSave || saveOutcome?.ok == false ? saveOutcome : nil,
+                                onEdit: clearSaveOutcome
+                            ) { config in
+                                clearSaveOutcome()
+                                let attempt = saveAttempt
+                                store.saveWifi(config) { if attempt == saveAttempt { saveOutcome = $0 } }
+                            }
                                 .id("\(band.is5GHz)|\(band.enabled)|\(band.ssid)|\(band.password)|\(band.broadcastSsid)")
                         }
                     }
@@ -479,7 +505,7 @@ private struct WifiSheet: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button {
-                        store.refreshWifi()
+                        reload()
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -493,6 +519,10 @@ private struct WifiSheet: View {
 private struct WifiBandEditor: View {
     @EnvironmentObject private var store: CellDeckStore
     let band: WifiBandConfig
+    let shared: Bool
+    let saveOutcome: ActionOutcome?
+    let onEdit: () -> Void
+    let onSave: (WifiBandConfig) -> Void
 
     @State private var radioOn: Bool
     @State private var ssid: String
@@ -501,8 +531,18 @@ private struct WifiBandEditor: View {
     @State private var showPassword = false
     @State private var confirmSave = false
 
-    init(band: WifiBandConfig) {
+    init(
+        band: WifiBandConfig,
+        shared: Bool,
+        saveOutcome: ActionOutcome?,
+        onEdit: @escaping () -> Void,
+        onSave: @escaping (WifiBandConfig) -> Void
+    ) {
         self.band = band
+        self.shared = shared
+        self.saveOutcome = saveOutcome
+        self.onEdit = onEdit
+        self.onSave = onSave
         _radioOn = State(initialValue: band.enabled)
         _ssid = State(initialValue: band.ssid)
         _password = State(initialValue: band.password)
@@ -515,7 +555,7 @@ private struct WifiBandEditor: View {
         WifiBandConfig(
             is5GHz: band.is5GHz,
             enabled: radioOn,
-            ssid: ssid.trimmingCharacters(in: .whitespaces),
+            ssid: ssid == band.ssid ? ssid : ssid.trimmingCharacters(in: .whitespaces),
             password: password,
             broadcastSsid: broadcast,
             authType: band.authType,
@@ -582,7 +622,14 @@ private struct WifiBandEditor: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(!changed || ssidError != nil || passwordError != nil || store.busyAction)
+                if let result = saveOutcome {
+                    Text(result.ok ? "Wi-Fi settings confirmed" : (result.errorMessage ?? "Could not verify Wi-Fi settings"))
+                        .font(.footnote)
+                        .foregroundStyle(result.ok ? Color.secondary : Color.red)
+                }
             }
+            .disabled(store.busyAction)
+            .onChange(of: edited) { _, _ in if changed && !store.busyAction { onEdit() } }
 
             DeckCard {
                 VStack(spacing: 10) {
@@ -603,12 +650,20 @@ private struct WifiBandEditor: View {
         }
         .alert(turningOff ? "Turn off \(bandLabel) Wi-Fi?" : "Apply Wi-Fi changes?", isPresented: $confirmSave) {
             Button(turningOff ? "Turn off" : "Apply", role: turningOff ? .destructive : nil) {
-                store.saveWifi(edited)
+                onSave(edited)
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            if turningOff {
+            if turningOff && shared && credentialsChanged {
+                Text("This turns off \(bandLabel) Wi-Fi and disconnects its devices, possibly including this phone. Devices on the other band must rejoin with the new name or password.")
+            } else if turningOff && shared && broadcast != band.broadcastSsid {
+                Text("This turns off \(bandLabel) Wi-Fi and disconnects its devices, possibly including this phone. Name broadcasting also changes on the other band.")
+            } else if turningOff {
                 Text("Devices on the \(bandLabel) network, possibly including this phone, will disconnect.")
+            } else if shared && credentialsChanged {
+                Text("This changes the shared network on both bands. Devices must rejoin with the new name or password.")
+            } else if shared && broadcast != band.broadcastSsid {
+                Text("This changes name broadcasting on both bands.")
             } else if credentialsChanged {
                 Text("The \(bandLabel) network restarts. Devices must rejoin with the new name or password.")
             } else {

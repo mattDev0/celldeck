@@ -8,15 +8,15 @@ data class SpeedSample(
 )
 
 /**
- * Computes live Mbps from WAN byte counters (`cmd 18`) on X17U/X17M, or from a 10-second sliding
- * `FlowRateWindow` over `cmd 205` `flow_dl`/`flow_ul` (MB) on X20 where `cmd 18` skips mobile traffic.
+ * Computes live Mbps from WAN byte counters (`cmd 18` on X17U/X17M or `cmd 1002` on S200), or
+ * from a 10-second sliding window over `cmd 205` `flow_dl`/`flow_ul` (MB) on X20, where `cmd 18` skips mobile traffic.
  */
 class SpeedEstimator(
     private val windowMs: Long = 10_000L,
 ) {
-    private var prevRxBytes: Long? = null
-    private var prevTxBytes: Long? = null
-    private var prevByteTimestampMs: Long? = null
+    private data class BytePoint(val timestampMs: Long, val rxBytes: Long, val txBytes: Long)
+
+    private var previousBytes: BytePoint? = null
 
     private data class FlowPoint(
         val timestampMs: Long,
@@ -27,9 +27,7 @@ class SpeedEstimator(
     private val flowWindow = ArrayDeque<FlowPoint>()
 
     fun reset() {
-        prevRxBytes = null
-        prevTxBytes = null
-        prevByteTimestampMs = null
+        previousBytes = null
         flowWindow.clear()
     }
 
@@ -48,24 +46,18 @@ class SpeedEstimator(
     }
 
     private fun updateByteDelta(timestampMs: Long, rxBytes: Long?, txBytes: Long?): SpeedSample {
-        if (rxBytes == null || txBytes == null) return SpeedSample(0.0, 0.0)
-        val lastRx = prevRxBytes
-        val lastTx = prevTxBytes
-        val lastTs = prevByteTimestampMs
-
-        prevRxBytes = rxBytes
-        prevTxBytes = txBytes
-        prevByteTimestampMs = timestampMs
-
-        if (lastRx == null || lastTx == null || lastTs == null) {
+        if (rxBytes == null || txBytes == null) {
+            previousBytes = null
             return SpeedSample(0.0, 0.0)
         }
-        val elapsedMs = timestampMs - lastTs
-        if (elapsedMs <= 0L) return SpeedSample(0.0, 0.0)
+        val previous = previousBytes
+        if (previous != null && timestampMs <= previous.timestampMs) return SpeedSample(0.0, 0.0)
+        previousBytes = BytePoint(timestampMs, rxBytes, txBytes)
+        if (previous == null) return SpeedSample(0.0, 0.0)
 
-        val dRx = (rxBytes - lastRx).coerceAtLeast(0L)
-        val dTx = (txBytes - lastTx).coerceAtLeast(0L)
-        val elapsedSec = elapsedMs / 1000.0
+        val dRx = (rxBytes - previous.rxBytes).coerceAtLeast(0L)
+        val dTx = (txBytes - previous.txBytes).coerceAtLeast(0L)
+        val elapsedSec = (timestampMs - previous.timestampMs) / 1000.0
         val downMbps = (dRx * 8.0) / (elapsedSec * 1_000_000.0)
         val upMbps = (dTx * 8.0) / (elapsedSec * 1_000_000.0)
         return SpeedSample(downMbps, upMbps)

@@ -1,0 +1,14 @@
+{
+  "cmd": 2,
+  "subcmd": 0,
+  "success": true,
+  "wifiSames": "1",
+  "wifiMode": "",
+  "wifiOpen": "1",
+  "wifiOpen_5g": "1",
+  "broadcast": "1",
+  "ssid": "VkdWemRBPT0=",
+  "authenticationType": "2",
+  "key": "synthetic-shared-wifi",
+  "wifi_key_5": "synthetic-radio-5"
+}

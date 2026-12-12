@@ -20,6 +20,7 @@ import dev.mattdev0.celldeck.model.WifiState
 import dev.mattdev0.celldeck.net.JsonSanitizer
 import dev.mattdev0.celldeck.net.RouterAuthException
 import dev.mattdev0.celldeck.net.RouterHttpTransport
+import dev.mattdev0.celldeck.net.RouterNetworkException
 import dev.mattdev0.celldeck.net.ZltProtocol
 import dev.mattdev0.celldeck.net.boolOrNull
 import dev.mattdev0.celldeck.net.str
@@ -33,8 +34,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 enum class ConnectionStatus(val label: String) {
     NEEDS_SETUP("Setup"),
@@ -92,6 +97,8 @@ class CellDeckRepository(
 
     private val _wifi = MutableStateFlow(WifiState())
     val wifi: StateFlow<WifiState> = _wifi.asStateFlow()
+    private val wifiMutex = Mutex()
+    private val profilesMutex = Mutex()
 
     private val _sms = MutableStateFlow(SmsBoxState())
     val sms: StateFlow<SmsBoxState> = _sms.asStateFlow()
@@ -175,6 +182,17 @@ class CellDeckRepository(
 
     private fun JsonObject.isRejected(): Boolean = boolOrNull("success") == false
 
+    private fun JsonObject.isUnsupported(): Boolean = isRejected() &&
+        (str("message").equals("Parameters of the CMD can't identify", ignoreCase = true) ||
+            str("message").uppercase() in setOf("NOT_SUPPORTED", "UNSUPPORTED"))
+
+    private fun JsonObject.isLockProbeResponse(): Boolean =
+        !ZltProtocol.isNoAuth(this) && (!isRejected() || isUnsupported() || ZltProtocol.isLimitedAccess(this))
+
+    private suspend fun readOptional(profile: RouterProfile, cmd: Int): JsonObject? =
+        runCatchingCancellable { session.getJson(profile, cmd) }.getOrNull()
+            ?.takeUnless { it.isRejected() || ZltProtocol.isNoAuth(it) }
+
     private fun JsonObject.failureReason(): String = str("message").ifBlank { "the router refused the change" }
 
     suspend fun probeHost(host: String): Result<RouterProbeResult> = probeService.probe(host)
@@ -187,53 +205,56 @@ class CellDeckRepository(
             }
         }
 
-        val updated = _profiles.value.toMutableList()
-        val idx = updated.indexOfFirst { it.id == profile.id }
-        if (idx >= 0) updated[idx] = profile else updated.add(profile)
-
-        _profiles.value = updated
-        _activeProfile.value = profile
-        persistence.saveProfiles(updated, profile.id)
-        resetRouterCaches()
-        _mismatch.value = null
-        _connectionStatus.value = ConnectionStatus.CONNECTING
+        profilesMutex.withLock {
+            val updated = _profiles.value.toMutableList()
+            val idx = updated.indexOfFirst { it.id == profile.id }
+            if (idx >= 0) updated[idx] = profile else updated.add(profile)
+            _profiles.value = updated
+            _activeProfile.value = profile
+            persistence.saveProfiles(updated, profile.id)
+            resetRouterCaches()
+            _mismatch.value = null
+            _connectionStatus.value = ConnectionStatus.CONNECTING
+        }
         refreshHome()
         return Result.success(Unit)
     }
 
     suspend fun selectProfile(profileId: String) {
-        val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
-        val previous = _activeProfile.value
-        if (previous != null && previous.id != target.id) {
-            session.logout(previous)
+        val host = profilesMutex.withLock {
+            val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
+            val previous = _activeProfile.value
+            if (previous != null && previous.id != target.id) session.logout(previous)
+            _activeProfile.value = target
+            persistence.saveProfiles(_profiles.value, target.id)
+            resetRouterCaches()
+            _mismatch.value = null
+            _connectionStatus.value = ConnectionStatus.CONNECTING
+            target.host
         }
-        _activeProfile.value = target
-        persistence.saveProfiles(_profiles.value, target.id)
-        resetRouterCaches()
-        _mismatch.value = null
-        _connectionStatus.value = ConnectionStatus.CONNECTING
-        checkGatewayMismatch(target.host)
+        checkGatewayMismatch(host)
         if (_mismatch.value == null) {
             refreshHome()
         }
     }
 
     suspend fun deleteProfile(profileId: String) {
-        val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
-        if (_activeProfile.value?.id == profileId) {
-            session.logout(target)
+        val host = profilesMutex.withLock {
+            val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
+            val wasActive = _activeProfile.value?.id == profileId
+            if (wasActive) session.logout(target)
+            val remaining = _profiles.value.filterNot { it.id == profileId }
+            val nextActive = if (wasActive) remaining.firstOrNull() else _activeProfile.value
+            _profiles.value = remaining
+            _activeProfile.value = nextActive
+            persistence.saveProfiles(remaining, nextActive?.id)
+            resetRouterCaches()
+            _mismatch.value = null
+            if (nextActive == null) _connectionStatus.value = ConnectionStatus.NEEDS_SETUP
+            nextActive?.host
         }
-        val remaining = _profiles.value.filterNot { it.id == profileId }
-        val nextActive = if (_activeProfile.value?.id == profileId) remaining.firstOrNull() else _activeProfile.value
-        _profiles.value = remaining
-        _activeProfile.value = nextActive
-        persistence.saveProfiles(remaining, nextActive?.id)
-        resetRouterCaches()
-        _mismatch.value = null
-        if (nextActive == null) {
-            _connectionStatus.value = ConnectionStatus.NEEDS_SETUP
-        } else {
-            checkGatewayMismatch(nextActive.host)
+        if (host != null) {
+            checkGatewayMismatch(host)
             if (_mismatch.value == null) refreshHome()
         }
     }
@@ -258,6 +279,11 @@ class CellDeckRepository(
     suspend fun checkGatewayMismatch(host: String) {
         val active = _activeProfile.value ?: return
         val probe = probeService.probe(host).getOrNull() ?: return
+        profilesMutex.withLock { applyGatewayProbe(host, active, probe) }
+    }
+
+    private suspend fun applyGatewayProbe(host: String, active: RouterProfile, probe: RouterProbeResult) {
+        if (_activeProfile.value != active) return
 
         val modelMismatch = active.model != RouterModel.GENERIC_ZLT &&
             probe.model != RouterModel.GENERIC_ZLT &&
@@ -277,6 +303,17 @@ class CellDeckRepository(
             _statusMessage.value = _mismatch.value?.reason
         } else {
             _mismatch.value = null
+            if (host == active.host && active.model == RouterModel.GENERIC_ZLT &&
+                probe.model.commands != active.model.commands &&
+                (active.deviceSn.isBlank() || active.deviceSn.equals(probe.deviceSn, ignoreCase = true))
+            ) {
+                val updated = active.copy(model = probe.model, deviceSn = probe.deviceSn.ifBlank { active.deviceSn })
+                val profiles = _profiles.value.map { if (it.id == active.id) updated else it }
+                persistence.saveProfiles(profiles, active.id)
+                _profiles.value = profiles
+                _activeProfile.value = updated
+                speedEstimator.reset()
+            }
         }
     }
 
@@ -299,31 +336,47 @@ class CellDeckRepository(
     suspend fun refreshHome() {
         val profile = _activeProfile.value ?: return
         if (_mismatch.value != null) return
+        val commands = profile.model.commands
 
         try {
             coroutineScope {
-                val d205 = async { session.getJson(profile, 205) }
-                val d402 = async { runCatchingCancellable { session.getJson(profile, 402) }.getOrNull() }
-                val d207 = async { runCatchingCancellable { session.getJson(profile, 207) }.getOrNull() }
-                val d18 = async { runCatchingCancellable { session.getJson(profile, 18) }.getOrNull() }
-                val d218 = async { runCatchingCancellable { session.getJson(profile, 218) }.getOrNull() }
-                val d222 = async { runCatchingCancellable { session.getJson(profile, 222) }.getOrNull() }
-                val d224 = async { runCatchingCancellable { session.getJson(profile, 224) }.getOrNull() }
-                val d225 = async { runCatchingCancellable { session.getJson(profile, 225) }.getOrNull() }
+                val signalRequest = async { session.getJson(profile, commands.signal) }
+                val clientRequest = async { readOptional(profile, commands.clients) }
+                val systemRequest = async { readOptional(profile, commands.system) }
+                val trafficRequest = commands.traffic?.let { cmd -> async { readOptional(profile, cmd) } }
+                val modeRequest = async { readOptional(profile, commands.networkMode) }
+                val mobileDataRequest = async { readOptional(profile, commands.mobileDataStatus) }
+                val wifi24Request = commands.wifiClients24?.let { cmd -> async { readOptional(profile, cmd) } }
+                val wifi5Request = commands.wifiClients5?.let { cmd -> async { readOptional(profile, cmd) } }
+                val statusRequest = commands.wifiStatus?.let { cmd -> async { readOptional(profile, cmd) } }
 
-                val c205 = ZltProtocol.parseCmd205(d205.await())
-                val c402 = d402.await()?.let { ZltProtocol.parseCmd402(it) }
-                val c207 = d207.await()?.let { ZltProtocol.parseCmd207(it) }
-                val c18 = d18.await()?.let { ZltProtocol.parseCmd18(it) }
-                val c218 = d218.await()
-                val netModeCode = c218?.str("networkMode").orEmpty()
-                val c222 = d222.await()?.let {
-                    it.str("dialMode") == "1" || it.str("data_switch") == "1"
-                } ?: c218?.let { it.str("dialMode") == "1" }
-                val wifi24List = d224.await()?.let { ZltProtocol.parseWifiClients(it, "wlan24g_wifi_info") }
-                    ?: emptyList()
-                val wifi5List = d225.await()?.let { ZltProtocol.parseWifiClients(it, "wlan5g_wifi_info") }
-                    ?: emptyList()
+                val signalJson = signalRequest.await()
+                if (ZltProtocol.isNoAuth(signalJson)) throw RouterAuthException("Router session expired")
+                if (signalJson.isRejected()) error(signalJson.failureReason())
+                val c205 = ZltProtocol.parseCmd205(signalJson)
+                val clientJson = clientRequest.await()
+                val systemJson = systemRequest.await()
+                val statusJson = statusRequest?.await()
+                val c402 = clientJson?.let(ZltProtocol::parseCmd402)
+                val c207 = systemJson?.let(ZltProtocol::parseCmd207)
+                val trafficJson = if (trafficRequest == null) signalJson else trafficRequest.await()
+                val c18 = trafficJson?.let(ZltProtocol::parseCmd18)
+                val mode = modeRequest.await()
+                val netModeCode = mode?.str("networkMode").orEmpty()
+                val mobileData = mobileDataRequest.await()
+                val dialMode = mobileData?.boolOrNull("dialMode")
+                val dataSwitch = mobileData?.boolOrNull("data_switch")
+                val mobileDataEnabled = if (dialMode != null || dataSwitch != null) {
+                    dialMode == true || dataSwitch == true
+                } else {
+                    mode?.boolOrNull("dialMode")
+                }
+                val wifi24Json = if (wifi24Request == null) clientJson else wifi24Request.await()
+                val wifi5Json = if (wifi5Request == null) clientJson else wifi5Request.await()
+                val wifi24List = wifi24Json?.let { ZltProtocol.parseWifiClients(it, "wlan24g_wifi_info") }.orEmpty()
+                val wifi5List = wifi5Json?.let { ZltProtocol.parseWifiClients(it, "wlan5g_wifi_info") }.orEmpty()
+
+                if (_activeProfile.value != profile || _mismatch.value != null) return@coroutineScope
 
                 val now = nowMs()
                 val speed = speedEstimator.update(
@@ -340,6 +393,7 @@ class CellDeckRepository(
                         dhcpClients = c402?.dhcpClients ?: emptyList(),
                         wifi24Clients = wifi24List,
                         wifi5Clients = wifi5List,
+                        assumeWifi24FromInterface = commands.wifiClients24 != null,
                     )
                 } else {
                     _devices.value
@@ -358,6 +412,18 @@ class CellDeckRepository(
                 } else {
                     existingDash.networkModeLabel
                 }
+                val hasCombinedStatus = commands.wifiStatus != null
+                val wifiSettings = _wifi.value
+                val wanIp = if (!hasCombinedStatus) {
+                    c402?.wanIp ?: existingDash.wanIp
+                } else {
+                    val primaryWan = (signalJson["wan_ip"] as? JsonPrimitive)
+                        ?.takeIf { it.isString }?.contentOrNull?.trim()
+                    if (primaryWan == "" || primaryWan == "0.0.0.0") ""
+                    else primaryWan.validWanIpv4() ?: statusJson?.str("wan_ip").validWanIpv4()
+                        ?: c402?.wanIp.validWanIpv4().orEmpty()
+                }
+                val lanIp = if (hasCombinedStatus) systemJson?.str("lan_ip").orEmpty() else c402?.lanIp.orEmpty()
 
                 _dashboard.value = existingDash.copy(
                     networkType = c205.networkType,
@@ -365,9 +431,12 @@ class CellDeckRepository(
                     networkModeLabel = resolvedModeLabel,
                     operatorName = c205.operatorName.ifBlank { profile.operatorName },
                     signalLevel = c205.signalLevel,
-                    mobileDataEnabled = c222 ?: existingDash.mobileDataEnabled,
-                    wanIp = c402?.wanIp ?: existingDash.wanIp,
-                    lanIp = c402?.lanIp?.ifBlank { profile.host } ?: existingDash.lanIp.ifBlank { profile.host },
+                    mobileDataEnabled = mobileDataEnabled ?: existingDash.mobileDataEnabled,
+                    wanIp = wanIp,
+                    lanIp = lanIp.ifBlank {
+                        if (!hasCombinedStatus && c402 != null) profile.host
+                        else existingDash.lanIp.ifBlank { profile.host }
+                    },
                     onlineDuration = c205.onlineDuration,
                     uptimeSeconds = c207?.uptimeSeconds ?: c402?.uptimeSeconds ?: existingDash.uptimeSeconds,
                     lteBands = c205.lte.band,
@@ -382,10 +451,18 @@ class CellDeckRepository(
                     sessionRxBytes = c18?.rxBytes ?: existingDash.sessionRxBytes,
                     sessionTxBytes = c18?.txBytes ?: existingDash.sessionTxBytes,
                     monthlyTotalMb = c205.monthlyTotalMb,
-                    wifi24Enabled = c402?.wifi24Enabled ?: existingDash.wifi24Enabled,
-                    wifi5Enabled = c402?.wifi5Enabled ?: existingDash.wifi5Enabled,
-                    wifi24Ssid = c402?.ssid24 ?: existingDash.wifi24Ssid,
-                    wifi5Ssid = c402?.ssid5 ?: existingDash.wifi5Ssid,
+                    wifi24Enabled = if (commands.wifiStatus == null) c402?.wifi24Enabled ?: existingDash.wifi24Enabled
+                        else statusJson?.boolOrNull("wlan2g_switch") ?: existingDash.wifi24Enabled,
+                    wifi5Enabled = if (commands.wifiStatus == null) c402?.wifi5Enabled ?: existingDash.wifi5Enabled
+                        else statusJson?.boolOrNull("wlan5g_switch") ?: existingDash.wifi5Enabled,
+                    wifi24Ssid = if (hasCombinedStatus) signalJson.wifiSsid("wlanSsid_2g")
+                        .ifBlank { wifiSettings.band24?.ssid.orEmpty() }
+                        .ifBlank { c402?.ssid24.orEmpty() }
+                    else c402?.ssid24 ?: existingDash.wifi24Ssid,
+                    wifi5Ssid = if (hasCombinedStatus) signalJson.wifiSsid("wlanSsid_5g")
+                        .ifBlank { wifiSettings.band5?.ssid.orEmpty() }
+                        .ifBlank { c402?.ssid5.orEmpty() }
+                    else c402?.ssid5 ?: existingDash.wifi5Ssid,
                     connectedCount = mergedClients.size,
                     temperatureC = c207?.temperatureC ?: existingDash.temperatureC,
                     cpuPercent = c207?.cpuPercent ?: existingDash.cpuPercent,
@@ -409,7 +486,7 @@ class CellDeckRepository(
                 _statusMessage.value = null
             }
 
-            probeLockCapabilitiesOnce(profile)
+            if (_activeProfile.value == profile && _mismatch.value == null) probeLockCapabilitiesOnce(profile)
         } catch (e: CancellationException) {
             throw e
         } catch (e: RouterAuthException) {
@@ -434,11 +511,12 @@ class CellDeckRepository(
             val raw = runCatchingCancellable { session.getRawText(profile, 161) }.getOrNull()
             if (raw != null) {
                 val obj = JsonSanitizer.parseObjectOrNull(raw)
-                val parsed = obj?.let { BandLockCodec.parseCmd161(it) }
+                val parsed = obj?.takeIf { it.isLockProbeResponse() && !it.isUnsupported() }
+                    ?.let(BandLockCodec::parseCmd161)
                 val supported = parsed != null && !parsed.restricted
                 nextCaps = nextCaps.copy(
                     bandLockSupported = supported,
-                    bandLockProbed = true,
+                    bandLockProbed = raw.isBlank() || obj?.isLockProbeResponse() == true,
                 )
                 if (supported) _bandLock.value = parsed
             }
@@ -447,11 +525,12 @@ class CellDeckRepository(
             val raw = runCatchingCancellable { session.getRawText(profile, 160) }.getOrNull()
             if (raw != null) {
                 val obj = JsonSanitizer.parseObjectOrNull(raw)
-                val parsed = obj?.let { BandLockCodec.parseCmd160(it) }
+                val parsed = obj?.takeIf { it.isLockProbeResponse() && !it.isUnsupported() }
+                    ?.let(BandLockCodec::parseCmd160)
                 val supported = parsed != null && !parsed.restricted
                 nextCaps = nextCaps.copy(
                     cellLockSupported = supported,
-                    cellLockProbed = true,
+                    cellLockProbed = raw.isBlank() || obj?.isLockProbeResponse() == true,
                 )
                 if (supported) _cellLock.value = parsed
             }
@@ -462,16 +541,20 @@ class CellDeckRepository(
     suspend fun refreshSignal() {
         val profile = _activeProfile.value ?: return
         if (_mismatch.value != null) return
+        val commands = profile.model.commands
         // Failures here are surfaced by the Home poll's connection status, so they stay silent.
         runCatchingCancellable {
             coroutineScope {
-                val d205 = async { session.getJson(profile, 205) }
-                val d342 = async { runCatchingCancellable { session.getJson(profile, 342) }.getOrNull() }
-                val d218 = async { runCatchingCancellable { session.getJson(profile, 218) }.getOrNull() }
-                val c205 = ZltProtocol.parseCmd205(d205.await())
-                val neighbours = d342.await()?.let { ZltProtocol.parseCmd342(it) } ?: emptyList()
-                val modeCode = d218.await()?.str("networkMode").orEmpty()
+                val signalRequest = async { readOptional(profile, commands.signal) }
+                val neighboursRequest = async { readOptional(profile, commands.neighbours) }
+                val modeRequest = async { readOptional(profile, commands.networkMode) }
+                val c205 = signalRequest.await()?.let(ZltProtocol::parseCmd205) ?: return@coroutineScope
+                val neighbours = neighboursRequest.await()?.let { json ->
+                    if (commands.neighbours == 1004) ZltProtocol.parseCmd1004(json) else ZltProtocol.parseCmd342(json)
+                }.orEmpty()
+                val modeCode = modeRequest.await()?.str("networkMode").orEmpty()
                     .ifBlank { _signal.value.networkModeCode }
+                if (_activeProfile.value != profile || _mismatch.value != null) return@coroutineScope
                 _signal.value = SignalState(
                     networkType = c205.networkType,
                     networkModeCode = modeCode,
@@ -482,14 +565,15 @@ class CellDeckRepository(
                     neighbours = neighbours,
                 )
             }
+            if (_activeProfile.value != profile || _mismatch.value != null) return@runCatchingCancellable
             probeLockCapabilitiesOnce(profile)
             if (_capabilities.value.bandLockSupported) {
-                runCatchingCancellable { session.getJson(profile, 161) }.getOrNull()?.let {
+                readOptional(profile, 161)?.let {
                     _bandLock.value = BandLockCodec.parseCmd161(it)
                 }
             }
             if (_capabilities.value.cellLockSupported) {
-                runCatchingCancellable { session.getJson(profile, 160) }.getOrNull()?.let {
+                readOptional(profile, 160)?.let {
                     _cellLock.value = BandLockCodec.parseCmd160(it)
                 }
             }
@@ -498,31 +582,204 @@ class CellDeckRepository(
 
     suspend fun refreshWifi(): Result<WifiState> = userAction("Couldn't load Wi-Fi settings") {
         val profile = _activeProfile.value ?: error("no router selected")
-        coroutineScope {
-            val d2 = async { session.getJson(profile, 2, subcmd = 0) }
-            val d211 = async { session.getJson(profile, 211, subcmd = 0) }
-            val w24 = ZltProtocol.parseWifiConfig(d2.await(), is5GHz = false)
-            val w5 = ZltProtocol.parseWifiConfig(d211.await(), is5GHz = true)
-            WifiState(band24 = w24, band5 = w5).also { _wifi.value = it }
+        wifiMutex.withLock {
+            val state = if (profile.model.commands.wifiConfigStatus != null) {
+                readS200Wifi(profile).state
+            } else {
+                readLegacyWifi(profile)
+            }
+            checkWifiProfile(profile)
+            state.also { _wifi.value = it }
         }
     }
 
-    suspend fun saveWifiConfig(config: WifiBandConfig): Result<Unit> = userAction("Couldn't save Wi-Fi") {
+    private fun wifiCommand(is5GHz: Boolean): Int = if (is5GHz) 211 else 2
+
+    private suspend fun readLegacyWifi(profile: RouterProfile): WifiState = coroutineScope {
+        val band24 = async { ZltProtocol.parseWifiConfig(session.getJson(profile, 2, subcmd = 0), is5GHz = false) }
+        val band5 = async { ZltProtocol.parseWifiConfig(session.getJson(profile, 211, subcmd = 0), is5GHz = true) }
+        WifiState(band24 = band24.await(), band5 = band5.await())
+    }
+
+    suspend fun saveWifiConfig(config: WifiBandConfig): Result<Unit> = runCatchingCancellable {
         val profile = _activeProfile.value ?: error("no router selected")
+        wifiMutex.withLock {
+            checkWifiProfile(profile)
+            if (profile.model.commands.wifiConfigStatus != null) {
+                saveS200Wifi(profile, config)
+            } else {
+                validateWifi(config)
+                val response = session.postJsonWithToken(
+                    profile, wifiCommand(config.is5GHz), subcmd = 0,
+                    extra = ZltProtocol.buildWifiSaveExtra(config), timeoutMs = 15_000L,
+                )
+                if (!ZltProtocol.isSuccessOk(response)) error(response.failureReason())
+                checkWifiProfile(profile)
+                _actionBanner.value = "${if (config.is5GHz) "5 GHz" else "2.4 GHz"} Wi-Fi updated"
+                userAction("Couldn't load Wi-Fi settings") {
+                    val state = readLegacyWifi(profile)
+                    checkWifiProfile(profile)
+                    _wifi.value = state
+                }
+            }
+        }
+        refreshHome()
+    }.onFailure {
+        if (it is WifiSaveUnverified) _actionBanner.value = it.message else reportFailure("Couldn't save Wi-Fi", it)
+    }
+
+    private fun checkWifiProfile(profile: RouterProfile) {
+        check(_activeProfile.value == profile && _mismatch.value == null) { "The active router changed" }
+    }
+
+    private fun validateWifi(config: WifiBandConfig) {
+        check(config.authType.isNotBlank()) { "The router did not report the Wi-Fi authentication type" }
         (InputRules.ssidError(config.ssid) ?: InputRules.wifiPasswordError(config.authType, config.password))
             ?.let { error(it) }
-        val cmd = if (config.is5GHz) 211 else 2
-        val resp = session.postJsonWithToken(
-            profile = profile,
-            cmd = cmd,
-            subcmd = 0,
-            extra = ZltProtocol.buildWifiSaveExtra(config),
-            timeoutMs = 15_000L,
+    }
+
+    private suspend fun readWifiCommand(profile: RouterProfile, cmd: Int, subcmd: Int? = null): JsonObject {
+        val response = runCatchingCancellable {
+            session.getJson(profile, cmd, subcmd, timeoutMs = 3_000L)
+        }.getOrElse {
+            if (it is RouterAuthException || it is RouterNetworkException) throw it
+            throw RouterNetworkException("Couldn't reach the router to read Wi-Fi settings", it)
+        }
+        if (ZltProtocol.isNoAuth(response)) throw RouterAuthException("The router session expired")
+        if (response.isRejected()) error(response.failureReason())
+        return response
+    }
+
+    private suspend fun readS200Wifi(profile: RouterProfile): S200WifiSnapshot = coroutineScope {
+        checkWifiProfile(profile)
+        val configCmd = checkNotNull(profile.model.commands.wifiConfigStatus)
+        val config = async { readWifiCommand(profile, configCmd) }
+        val low = async { readWifiCommand(profile, 2, 0) }
+        val high = async { readWifiCommand(profile, 211, 0) }
+        S200WifiSnapshot(config.await(), low.await(), high.await())
+    }
+
+    private suspend fun saveS200Wifi(profile: RouterProfile, draft: WifiBandConfig) {
+        val before = readS200Wifi(profile)
+        checkWifiProfile(profile)
+        val current = before.band(draft.is5GHz)
+        val original = (if (draft.is5GHz) _wifi.value.band5 else _wifi.value.band24) ?: current
+        _wifi.value = before.state
+        if (draft.wifiSames != current.wifiSames) error("Wi-Fi sharing changed. Review the current settings and try again")
+
+        val requested = current.copy(
+            enabled = if (draft.enabled != original.enabled) draft.enabled else current.enabled,
+            ssid = if (draft.ssid != original.ssid) draft.ssid else current.ssid,
+            password = if (draft.password != original.password) draft.password else current.password,
+            broadcastSsid = if (draft.broadcastSsid != original.broadcastSsid) draft.broadcastSsid else current.broadcastSsid,
+            authType = if (draft.authType != original.authType) draft.authType else current.authType,
         )
-        if (!ZltProtocol.isSuccessOk(resp)) error(resp.failureReason())
-        _actionBanner.value = "${if (config.is5GHz) "5 GHz" else "2.4 GHz"} Wi-Fi updated"
-        refreshWifi()
-        refreshHome()
+        if (requested.authType == "0" && requested.password != current.password) {
+            error("A password can only be changed for a secured Wi-Fi network")
+        }
+        check(requested.authType in S200_WIFI_AUTH_TYPES) { "The router reported an unknown Wi-Fi authentication type" }
+        if (requested == current) {
+            _actionBanner.value = "Wi-Fi settings confirmed"
+            return
+        }
+        validateWifi(requested)
+
+        val changeNetwork = !current.sameWifiNetwork(requested)
+        val changeRadio = current.enabled != requested.enabled
+        val owner = if (before.shared) before.ownerIs5GHz else draft.is5GHz
+        val separateRadioWrite = before.shared && changeRadio && (!changeNetwork || draft.is5GHz != owner)
+        if (separateRadioWrite) before.radio(draft.is5GHz)
+        var applied = before
+        if (!before.shared || changeNetwork) {
+            val target = requested.copy(
+                is5GHz = owner,
+                enabled = if (before.shared && draft.is5GHz != owner) before.band(owner).enabled else requested.enabled,
+            )
+            applied = writeAndVerifyS200Wifi(profile, target, includeWifiSames = owner == before.ownerIs5GHz) {
+                it.shared == before.shared && it.band(owner).sameWifiNetwork(target) &&
+                    it.band(owner).enabled == target.enabled && it.band(!owner).enabled == before.band(!owner).enabled
+            }
+        }
+        if (separateRadioWrite) {
+            val updateRadio = runCatchingCancellable {
+                val radio = applied.radio(draft.is5GHz).copy(enabled = requested.enabled)
+                val otherEnabled = applied.band(!draft.is5GHz).enabled
+                val network = applied.band(draft.is5GHz)
+                writeAndVerifyS200Wifi(profile, radio, includeWifiSames = false) {
+                    it.shared && it.band(draft.is5GHz).enabled == radio.enabled &&
+                        it.band(!draft.is5GHz).enabled == otherEnabled && it.band(draft.is5GHz).sameWifiNetwork(network)
+                }
+            }
+            updateRadio.exceptionOrNull()?.let {
+                if (!changeNetwork) throw it
+                val partial = "Shared Wi-Fi settings were saved. ${it.message}"
+                if (it is RouterAuthException) {
+                    throw RouterAuthException(partial, it.lockoutRemainingSeconds, it.credentialsRejected)
+                }
+                if (it is WifiSaveUnverified) throw WifiSaveUnverified(partial)
+                error(partial)
+            }
+        }
+        _actionBanner.value = "Wi-Fi settings confirmed"
+    }
+
+    private suspend fun writeAndVerifyS200Wifi(
+        profile: RouterProfile,
+        target: WifiBandConfig,
+        includeWifiSames: Boolean,
+        matches: (S200WifiSnapshot) -> Boolean,
+    ): S200WifiSnapshot {
+        if (!wifiReady(profile)) {
+            error("Wi-Fi is restarting. Try again once it reconnects")
+        }
+        checkWifiProfile(profile)
+        // The radio can disconnect before acknowledging the write. Retry only the reads.
+        val response = runCatchingCancellable {
+            session.postJsonWithToken(
+                profile, wifiCommand(target.is5GHz), subcmd = 0, timeoutMs = 6_000L,
+                extra = ZltProtocol.buildWifiSaveExtra(target, includeWifiSames, includeWifiWmm = false),
+            )
+        }
+        (response.exceptionOrNull() as? RouterAuthException)?.let { throw it }
+        response.getOrNull()?.let {
+            if (ZltProtocol.isNoAuth(it)) throw RouterAuthException("The router session expired")
+            if (!ZltProtocol.isSuccessOk(it)) {
+                val reason = it.failureReason()
+                error(if (target.password.isNotEmpty() && target.password in reason) "The router refused the change" else reason)
+            }
+        }
+        var lastReadAvailable = false
+        val verified = withTimeoutOrNull(18_000L) {
+            // Back off while the radio restarts. The timeout includes time spent on reads.
+            for (pause in listOf(0L, 750L, 1_500L, 3_000L, 4_500L, 4_500L, 3_000L)) {
+                delay(pause)
+                checkWifiProfile(profile)
+                lastReadAvailable = false
+                val snapshot = try {
+                    if (wifiReady(profile)) readS200Wifi(profile) else null
+                } catch (_: RouterNetworkException) {
+                    null
+                }
+                if (snapshot != null) {
+                    checkWifiProfile(profile)
+                    lastReadAvailable = true
+                    _wifi.value = snapshot.state
+                    if (matches(snapshot)) return@withTimeoutOrNull snapshot
+                }
+            }
+            null
+        }
+        return verified ?: if (lastReadAvailable) {
+            error("The router did not apply the Wi-Fi changes")
+        } else {
+            throw WifiSaveUnverified("Could not verify the Wi-Fi changes. Reconnect and reload Wi-Fi settings")
+        }
+    }
+
+    private suspend fun wifiReady(profile: RouterProfile): Boolean {
+        val cmd = profile.model.commands.wifiReadyStatus ?: return true
+        return readWifiCommand(profile, cmd).boolOrNull("wifiStatus")
+            ?: error("The router did not report Wi-Fi readiness")
     }
 
     suspend fun toggleMobileData(enabled: Boolean): Result<Unit> =
@@ -543,7 +800,7 @@ class CellDeckRepository(
         val profile = _activeProfile.value ?: error("no router selected")
         val resp = session.postJsonWithToken(
             profile = profile,
-            cmd = 218,
+            cmd = profile.model.commands.networkMode,
             extra = mapOf("networkMode" to JsonPrimitive(modeCode)),
             timeoutMs = 15_000L,
         )
@@ -560,7 +817,7 @@ class CellDeckRepository(
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 6,
-            extra = mapOf("rebootType" to JsonPrimitive(1)),
+            extra = mapOf("rebootType" to JsonPrimitive(profile.model.rebootType)),
             timeoutMs = 15_000L,
         )
         if (resp.isRejected()) error(resp.failureReason())
@@ -852,3 +1109,84 @@ class CellDeckRepository(
         refreshSignal()
     }
 }
+
+private class S200WifiSnapshot(
+    private val status: JsonObject,
+    private val low: JsonObject,
+    private val high: JsonObject,
+) {
+    val shared = status.wifiFlag("wifiSames")
+    // Orange exposes the shared editor on 2.4 GHz when this flag is 1.
+    val ownerIs5GHz = status.wifiText("wlan5g_preferred") != "1"
+    val state = WifiState(band24 = effectiveBand(false), band5 = effectiveBand(true))
+
+    fun band(is5GHz: Boolean): WifiBandConfig = checkNotNull(if (is5GHz) state.band5 else state.band24)
+
+    private fun effectiveBand(is5GHz: Boolean): WifiBandConfig {
+        val networkIs5GHz = if (shared) ownerIs5GHz else is5GHz
+        val source = if (networkIs5GHz) high else low
+        val suffix = if (is5GHz) "5" else "24"
+        val auth = source.wifiAuth("authenticationType")
+        check(source.wifiText("ssid").isNotEmpty()) { "The router did not report a Wi-Fi name" }
+        return ZltProtocol.parseWifiConfig(source, is5GHz).copy(
+            enabled = status.wifiFlag("wifi_switch_$suffix"),
+            password = source.wifiKey("key", auth),
+            broadcastSsid = source.wifiFlag("broadcast"),
+            authType = auth,
+            wifiSames = if (shared) "1" else "0",
+        )
+    }
+
+    fun radio(is5GHz: Boolean): WifiBandConfig {
+        val suffix = if (is5GHz) "5" else "24"
+        val auth = status.wifiAuth("authenticationType_$suffix")
+        val keySource = if (is5GHz) low else high
+        return band(is5GHz).copy(
+            // CMD 1003 reports plain SSIDs. CMD 2/211 encode them when writing.
+            ssid = status.wifiText("wifi_ssid_$suffix").also {
+                check(it.isNotEmpty()) { "The router did not report the radio's Wi-Fi name" }
+            },
+            password = keySource.wifiKey(if (is5GHz) "wifi_key_5" else "wifi_key_2", auth),
+            broadcastSsid = status.wifiFlag("wifi_broadcast_$suffix"),
+            authType = auth,
+        )
+    }
+
+    private fun JsonObject.wifiFlag(field: String): Boolean =
+        boolOrNull(field) ?: error("The router did not report $field")
+
+    private fun JsonObject.wifiText(field: String): String =
+        (get(field) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+            ?: error("The router did not report $field")
+
+    private fun JsonObject.wifiAuth(field: String): String =
+        wifiText(field).also {
+            check(it in S200_WIFI_AUTH_TYPES) { "The router did not report a supported Wi-Fi authentication type" }
+        }
+
+    private fun JsonObject.wifiKey(field: String, auth: String): String {
+        val value = wifiText(field)
+        check(auth == "0" || value.isNotEmpty()) { "The router did not report a Wi-Fi password" }
+        return value
+    }
+}
+
+private class WifiSaveUnverified(message: String) : Exception(message)
+
+private fun WifiBandConfig.sameWifiNetwork(other: WifiBandConfig): Boolean =
+    ssid == other.ssid && broadcastSsid == other.broadcastSsid && authType == other.authType &&
+        (authType == "0" || password == other.password)
+
+private val S200_WIFI_AUTH_TYPES = setOf("0", "2", "3", "4", "5")
+
+private fun String?.validWanIpv4(): String? {
+    if (isNullOrBlank() || this == "0.0.0.0") return null
+    val octets = split('.')
+    return takeIf {
+        octets.size == 4 && octets.all { octet -> octet.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+}
+
+private fun JsonObject.wifiSsid(field: String): String =
+    (get(field) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+        ?.takeIf { it.encodeToByteArray().size <= 32 }.orEmpty()

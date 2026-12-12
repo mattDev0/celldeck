@@ -1,0 +1,14 @@
+{
+  "cmd": 1003,
+  "success": true,
+  "wlan5g_preferred": "1",
+  "wifiSames": "1",
+  "wifi_ssid_24": "VGVzdA==",
+  "wifi_ssid_5": "VGVzdA==",
+  "wifi_broadcast_24": "1",
+  "wifi_broadcast_5": "0",
+  "authenticationType_24": "2",
+  "authenticationType_5": "2",
+  "wifi_switch_24": "1",
+  "wifi_switch_5": "1"
+}
