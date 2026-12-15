@@ -633,7 +633,6 @@ class CellDeckRepository(
     }
 
     private fun validateWifi(config: WifiBandConfig) {
-        check(config.authType.isNotBlank()) { "The router did not report the Wi-Fi authentication type" }
         (InputRules.ssidError(config.ssid) ?: InputRules.wifiPasswordError(config.authType, config.password))
             ?.let { error(it) }
     }

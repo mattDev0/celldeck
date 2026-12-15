@@ -2,6 +2,29 @@
 
 Each release on GitHub uses the section for its version as its notes.
 
+## 1.2.0 — 2026-12-15
+
+**Android:** installs over 1.1.0 and keeps your saved routers. If v1.0.x is installed, uninstall it first.
+
+### Added
+- **ZLT S200 support** (Orange Morocco Darbox 5G S200) by @lhaj9 in #4. CellDeck detects it before login and shows 4G, LTE-A and 5G NSA signal, live speeds, connected devices on both Wi-Fi bands and neighbour cells. Network mode, band and cell lock, mobile data, Wi-Fi settings, ping, traceroute, SMS and reboot all work on it.
+- On the S200, CellDeck reads Wi-Fi changes back from the router and says whether they were applied. (#4)
+- "4G TDD Only" and "4G FDD Only" network mode labels. (#4)
+
+### Changed
+- An S200 saved as a generic "ZLT Router" by an earlier version switches to the S200 model automatically. (#4)
+- Saving Wi-Fi no longer assumes WPA2 when the router doesn't report its security type: the router keeps its current setting.
+- Tapping the network mode that is already active no longer re-applies it. (#4)
+
+### Fixed
+- Switching routers during a refresh no longer shows the previous router's data. (#4)
+
+### Known limitations
+- S200: 5G SA is untested. On firmware 2.1.13 the router's byte counter can under-report downloads from devices behind a second router connected by Ethernet, so live download speed reads low for them.
+
+### New contributors
+- @lhaj9 made their first contribution in #4, adding S200 support and testing it on their own router.
+
 ## 1.1.0 — 2026-12-08
 
 **Android: uninstall v1.0.x before installing 1.1.0.** Earlier APKs were signed with a development key; 1.1.0 and later use a permanent release key, so Android refuses to update in place. Add your router again after installing.

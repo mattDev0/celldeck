@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.1.0)</strong></a>
+  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.2.0)</strong></a>
 </p>
 
 ## Screenshots
@@ -40,14 +40,15 @@ Auto-detects ZLT CGI routers on the local gateway (`192.168.0.1` or current Wi-F
 
 - **ZLT X17U + W154R PLUS** (MTN 5G ODU)
 - **ZLT X17M / W304VA PRO** (Airtel 5G Router)
+- **ZLT S200 / Darbox 5G S200** (Orange Morocco 5G router)
 - **ZLT X20** and compatible ZLT CGI routers
 
 ## Download & Install
 
 Grab the binaries from the [latest release](https://github.com/mattDev0/celldeck/releases/latest):
 
-- **Android (`CellDeck-1.1.0.apk`):** Requires Android 8.0+ (API 26+). If v1.0.x is installed, uninstall it first: 1.1.0 is the first build signed with the permanent release key.
-- **iOS (`CellDeck-1.1.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
+- **Android (`CellDeck-1.2.0.apk`):** Requires Android 8.0+ (API 26+). Updates 1.1.0 in place. If v1.0.x is installed, uninstall it first: 1.1.0 was the first build signed with the permanent release key.
+- **iOS (`CellDeck-1.2.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
 
 ## Project Structure & Build
 
@@ -73,3 +74,10 @@ The version lives in `gradle.properties` (`celldeck.versionName` / `celldeck.ver
 3. The **Build & Release** workflow tests both apps, signs the APK, builds the IPA and publishes a GitHub release with `SHA256SUMS.txt`, using the changelog section as release notes.
 
 Signing uses these repository secrets: `CELLDECK_KEYSTORE_BASE64` (the keystore, base64-encoded), `CELLDECK_KEYSTORE_PASSWORD`, `CELLDECK_KEY_ALIAS` and `CELLDECK_KEY_PASSWORD`. For a signed local build, put the same values in an untracked `keystore.properties` at the repository root (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`); without it, `assembleRelease` produces an unsigned APK.
+
+## Contributors
+
+- [@mattDev0](https://github.com/mattDev0): author and maintainer.
+- [@lhaj9](https://github.com/lhaj9): ZLT S200 support, mapped from the router's API and tested on real hardware ([#4](https://github.com/mattDev0/celldeck/pull/4)).
+
+Support for another router is welcome: open an issue with its model and its masked API responses, as in [#3](https://github.com/mattDev0/celldeck/issues/3).

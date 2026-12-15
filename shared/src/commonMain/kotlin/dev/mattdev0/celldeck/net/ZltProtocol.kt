@@ -384,7 +384,8 @@ object ZltProtocol {
         put("ssid", JsonPrimitive(Base64Codec.encode(config.ssid)))
         put("key", JsonPrimitive(config.password))
         put("broadcast", JsonPrimitive(if (config.broadcastSsid) "1" else "0"))
-        put("authenticationType", JsonPrimitive(config.authType))
+        // Leave the security type out when the router did not report one, so it keeps its own.
+        if (config.authType.isNotBlank()) put("authenticationType", JsonPrimitive(config.authType))
         if (includeWifiSames) put("wifiSames", JsonPrimitive(config.wifiSames))
         if (includeWifiWmm) put("wifiwmm", JsonPrimitive(config.wifiWmm))
     }

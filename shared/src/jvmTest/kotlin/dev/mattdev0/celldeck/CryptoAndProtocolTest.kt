@@ -205,4 +205,16 @@ class CryptoAndProtocolTest {
         assertEquals("n78", ZltProtocol.formatBands("78", "n"))
         assertEquals("3h 23m", ZltProtocol.formatOnlineDuration("0-3-23-34"))
     }
+
+    @Test
+    fun wifiSaveKeepsTheRouterSecurityTypeWhenItIsNotReported() {
+        val reported = ZltProtocol.parseWifiConfig(
+            JsonSanitizer.parseObjectOrNull("""{"ssid":"SG9tZQ==","key":"password1","broadcast":"1"}""")!!,
+            is5GHz = false,
+        )
+        assertEquals("", reported.authType)
+        assertNull(InputRules.wifiPasswordError(reported.authType, reported.password))
+        assertFalse("authenticationType" in ZltProtocol.buildWifiSaveExtra(reported))
+        assertEquals("2", ZltProtocol.buildWifiSaveExtra(reported.copy(authType = "2"))["authenticationType"]?.toString()?.trim('"'))
+    }
 }
