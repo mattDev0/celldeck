@@ -7,6 +7,7 @@ import dev.mattdev0.celldeck.net.WifiClientRecord
 
 /**
  * Merges `cmd 402` DHCP leases with `cmd 224` (2.4 GHz) and `cmd 225` (5 GHz) radio client tables.
+ * S200 returns the leases and both radio tables together in `cmd 1000`.
  */
 object ClientMerger {
 
@@ -14,6 +15,7 @@ object ClientMerger {
         dhcpClients: List<DhcpClientRecord>,
         wifi24Clients: List<WifiClientRecord>,
         wifi5Clients: List<WifiClientRecord>,
+        assumeWifi24FromInterface: Boolean = true,
     ): List<ClientDevice> {
         val byMac24 = wifi24Clients.associateBy { normalizeMac(it.mac) }
         val byMac5 = wifi5Clients.associateBy { normalizeMac(it.mac) }
@@ -30,7 +32,7 @@ object ClientMerger {
                 w24 != null -> ConnectionInterface.WIFI_24G
                 dhcp.iface.equals("lan", ignoreCase = true) ||
                     "eth" in dhcp.iface.lowercase() -> ConnectionInterface.LAN
-                "wlan" in dhcp.iface.lowercase() -> ConnectionInterface.WIFI_24G
+                assumeWifi24FromInterface && "wlan" in dhcp.iface.lowercase() -> ConnectionInterface.WIFI_24G
                 else -> ConnectionInterface.UNKNOWN
             }
             val wifi = w5 ?: w24

@@ -66,7 +66,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -132,7 +134,7 @@ fun HomeScreen(
     onToggleMobileData: (Boolean) -> Unit,
     onSetNetworkMode: (String) -> Unit,
     onLoadWifi: () -> Unit,
-    onSaveWifi: (WifiBandConfig) -> Unit,
+    onSaveWifi: (WifiBandConfig, (Result<Unit>) -> Unit) -> Unit,
     onRunQuickPing: (String) -> Unit,
     onStopPing: () -> Unit,
     onOpenFullPingTrace: () -> Unit,
@@ -643,6 +645,7 @@ fun HomeScreen(
     if (showWifiSheet) {
         WifiSheet(
             wifiState = wifiState,
+            verifiesSave = activeProfile?.model?.commands?.wifiConfigStatus != null,
             busy = busyAction,
             onReload = onLoadWifi,
             onSave = onSaveWifi,
@@ -819,12 +822,19 @@ private fun QuickActionTile(
 @Composable
 private fun WifiSheet(
     wifiState: WifiState,
+    verifiesSave: Boolean,
     busy: Boolean,
     onReload: () -> Unit,
-    onSave: (WifiBandConfig) -> Unit,
+    onSave: (WifiBandConfig, (Result<Unit>) -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var show5g by rememberSaveable { mutableStateOf(true) }
+    var saveResult by remember { mutableStateOf<Result<Unit>?>(null) }
+    var saveAttempt by remember { mutableIntStateOf(0) }
+    fun clearResult() {
+        saveAttempt++
+        saveResult = null
+    }
     val band = if (show5g) wifiState.band5 ?: wifiState.band24 else wifiState.band24 ?: wifiState.band5
 
     ModalBottomSheet(
@@ -850,7 +860,10 @@ private fun WifiSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     CircularProgressIndicator()
-                    TextButton(onClick = onReload) { Text("Retry") }
+                    TextButton(onClick = {
+                        clearResult()
+                        onReload()
+                    }) { Text("Retry") }
                 }
                 return@Column
             }
@@ -859,18 +872,34 @@ private fun WifiSheet(
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     SegmentedButton(
                         selected = show5g,
-                        onClick = { show5g = true },
+                        onClick = {
+                            if (!show5g) clearResult()
+                            show5g = true
+                        },
                         shape = SegmentedButtonDefaults.itemShape(0, 2),
                     ) { Text("5 GHz") }
                     SegmentedButton(
                         selected = !show5g,
-                        onClick = { show5g = false },
+                        onClick = {
+                            if (show5g) clearResult()
+                            show5g = false
+                        },
                         shape = SegmentedButtonDefaults.itemShape(1, 2),
                     ) { Text("2.4 GHz") }
                 }
             }
 
-            WifiBandEditor(band = band, busy = busy, onSave = onSave)
+            WifiBandEditor(
+                band = band,
+                busy = busy,
+                shared = verifiesSave && band.wifiSames == "1",
+                saveResult = saveResult?.takeIf { verifiesSave || it.isFailure },
+                onEdit = ::clearResult,
+            ) { config ->
+                clearResult()
+                val attempt = saveAttempt
+                onSave(config) { if (attempt == saveAttempt) saveResult = it }
+            }
         }
     }
 }
@@ -879,6 +908,9 @@ private fun WifiSheet(
 private fun WifiBandEditor(
     band: WifiBandConfig,
     busy: Boolean,
+    shared: Boolean,
+    saveResult: Result<Unit>?,
+    onEdit: () -> Unit,
     onSave: (WifiBandConfig) -> Unit,
 ) {
     val bandLabel = if (band.is5GHz) "5 GHz" else "2.4 GHz"
@@ -892,13 +924,16 @@ private fun WifiBandEditor(
 
     val edited = band.copy(
         enabled = radioOn,
-        ssid = ssid.trim(),
+        ssid = if (ssid == band.ssid) ssid else ssid.trim(),
         password = passwordState.text.toString(),
         broadcastSsid = broadcast,
     )
     val ssidError = InputRules.ssidError(edited.ssid)
     val passwordError = InputRules.wifiPasswordError(edited.authType, edited.password)
     val changed = edited != band
+    LaunchedEffect(edited) {
+        if (changed && !busy) onEdit()
+    }
 
     DeckCard {
         Row(
@@ -912,6 +947,7 @@ private fun WifiBandEditor(
         OutlinedTextField(
             value = ssid,
             onValueChange = { ssid = it },
+            enabled = !busy,
             label = { Text("Network name") },
             singleLine = true,
             isError = ssidError != null,
@@ -920,6 +956,7 @@ private fun WifiBandEditor(
         )
         OutlinedSecureTextField(
             state = passwordState,
+            enabled = !busy,
             label = { Text("Password") },
             textObfuscationMode = if (showPassword) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
             isError = passwordError != null,
@@ -940,7 +977,7 @@ private fun WifiBandEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Broadcast network name", style = MaterialTheme.typography.bodyMedium)
-            Switch(checked = broadcast, onCheckedChange = { broadcast = it })
+            Switch(checked = broadcast, onCheckedChange = { broadcast = it }, enabled = !busy)
         }
         Button(
             onClick = { confirmSave = true },
@@ -948,6 +985,13 @@ private fun WifiBandEditor(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text("Save changes")
+        }
+        saveResult?.let {
+            Text(
+                text = it.fold({ "Wi-Fi settings confirmed" }, { error -> error.message ?: "Could not verify Wi-Fi settings" }),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (it.isFailure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 
@@ -992,7 +1036,13 @@ private fun WifiBandEditor(
         ConfirmDialog(
             title = if (turningOff) "Turn off $bandLabel Wi-Fi?" else "Apply Wi-Fi changes?",
             message = when {
+                turningOff && shared && credentialsChanged ->
+                    "This turns off $bandLabel Wi-Fi and disconnects its devices, possibly including this phone. Devices on the other band must rejoin with the new name or password."
+                turningOff && shared && broadcast != band.broadcastSsid ->
+                    "This turns off $bandLabel Wi-Fi and disconnects its devices, possibly including this phone. Name broadcasting also changes on the other band."
                 turningOff -> "Devices on the $bandLabel network, possibly including this phone, will disconnect."
+                shared && credentialsChanged -> "This changes the shared network on both bands. Devices must rejoin with the new name or password."
+                shared && broadcast != band.broadcastSsid -> "This changes name broadcasting on both bands."
                 credentialsChanged -> "The $bandLabel network restarts. Devices must rejoin with the new name or password."
                 else -> "The $bandLabel network restarts and connected devices drop for a few seconds."
             },

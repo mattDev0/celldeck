@@ -1,0 +1,6 @@
+{
+  "cmd": 1005,
+  "success": true,
+  "wlan2g_switch": "1",
+  "wlan5g_switch": "0"
+}

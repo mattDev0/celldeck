@@ -117,7 +117,7 @@ struct NetworkModeSheet: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(store.networkModeOptions(for: model), id: \.code) { option in
+                    ForEach(store.networkModeOptions(for: model, currentCode: currentCode), id: \.code) { option in
                         let selected = option.code.caseInsensitiveCompare(currentCode) == .orderedSame
                         Button {
                             store.setNetworkMode(option.code)
@@ -140,7 +140,7 @@ struct NetworkModeSheet: View {
                                 }
                             }
                         }
-                        .disabled(store.busyAction)
+                        .disabled(store.busyAction || selected)
                     }
                 } footer: {
                     Text("Switching network mode briefly reconnects the cellular modem.")

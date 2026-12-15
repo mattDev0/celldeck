@@ -1,0 +1,14 @@
+{
+  "cmd": 1001,
+  "success": true,
+  "board_type": "Darbox 5G S200",
+  "version": "2.1.13",
+  "hwversion": "7.823.910A",
+  "memory": "1469760 kB, 1112436 kB, 73500 kB, 1121692 kB",
+  "cpu_usage": "1.01",
+  "device_temperature": "81",
+  "device_sn": "S200-TEST-0001",
+  "uptime": "120",
+  "eth_negotiation_rate": "1000 Mbps",
+  "lan_ip": "192.0.2.254"
+}

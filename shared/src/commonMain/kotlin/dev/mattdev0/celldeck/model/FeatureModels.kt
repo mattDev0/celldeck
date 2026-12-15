@@ -127,9 +127,27 @@ object NetworkModes {
         NetworkModeOption(code = "6", label = "3G / 4G Only", shortLabel = "3G/4G"),
     )
 
+    private val S200_OPTIONS = listOf(
+        NetworkModeOption(code = "E", label = "Automatic (5G NSA / 4G / 3G)", shortLabel = "Auto"),
+        NetworkModeOption(code = "2", label = "3G Only", shortLabel = "3G Only"),
+        NetworkModeOption(code = "4", label = "4G Only", shortLabel = "4G Only"),
+        NetworkModeOption(code = "40", label = "4G TDD Only", shortLabel = "4G TDD"),
+        NetworkModeOption(code = "20", label = "4G FDD Only", shortLabel = "4G FDD"),
+        NetworkModeOption(code = "6", label = "3G / 4G Only", shortLabel = "3G/4G"),
+    )
+
     fun optionsFor(model: RouterModel): List<NetworkModeOption> = when (model) {
         RouterModel.X17U -> X17U_OPTIONS
+        RouterModel.S200 -> S200_OPTIONS
         RouterModel.X20, RouterModel.X17M, RouterModel.GENERIC_ZLT -> STANDARD_OPTIONS
+    }
+
+    fun optionsFor(model: RouterModel, currentCode: String): List<NetworkModeOption> {
+        // On Orange, display_mode 6E offers E as Auto even when the current mode is 1E.
+        val options = optionsFor(model)
+        if (model != RouterModel.S200 || !currentCode.equals("1E", ignoreCase = true)) return options
+        val current = NetworkModeOption("1E", "Automatic (5G SA / NSA / 4G / 3G)", "Current mode")
+        return listOf(current) + options
     }
 
     fun labelFor(code: String): String = when (code.trim().uppercase()) {
@@ -137,6 +155,8 @@ object NetworkModes {
         "C" -> "5G NSA Only"
         "10" -> "5G SA Only"
         "4" -> "4G Only"
+        "40" -> "4G TDD Only"
+        "20" -> "4G FDD Only"
         "6" -> "3G / 4G Only"
         "2" -> "3G Only"
         "" -> ""
@@ -148,6 +168,8 @@ object NetworkModes {
         "C" -> "5G NSA"
         "10" -> "5G SA"
         "4" -> "4G Only"
+        "40" -> "4G TDD"
+        "20" -> "4G FDD"
         "6" -> "3G/4G"
         "2" -> "3G Only"
         "" -> ""

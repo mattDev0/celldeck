@@ -287,7 +287,7 @@ fun NetworkModePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberExpandedSheetState()
-    val options = NetworkModes.optionsFor(model)
+    val options = NetworkModes.optionsFor(model, currentModeCode)
 
     ModalBottomSheet(
         sheetState = sheetState,
@@ -320,7 +320,7 @@ fun NetworkModePickerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = !busy) {
+                        .clickable(enabled = !busy && !isSelected) {
                             onSelectMode(opt.code)
                             onDismiss()
                         },

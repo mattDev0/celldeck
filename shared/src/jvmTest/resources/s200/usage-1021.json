@@ -1,0 +1,10 @@
+{
+  "cmd": 1021,
+  "success": true,
+  "dl_mon_flow": "12.50",
+  "ul_mon_flow": "2.50",
+  "roam_dl_mon_flow": "0.00",
+  "roam_ul_mon_flow": "0.00",
+  "flow_limit_unit": "1",
+  "dialMode": "1"
+}

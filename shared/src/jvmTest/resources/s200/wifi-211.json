@@ -1,0 +1,13 @@
+{
+  "cmd": 211,
+  "subcmd": 0,
+  "success": true,
+  "wifiSames": "1",
+  "wifiMode": "",
+  "wifiOpen": "1",
+  "broadcast": "1",
+  "ssid": "VkdWemRBPT0=",
+  "authenticationType": "2",
+  "key": "synthetic-shared-wifi",
+  "wifi_key_2": "synthetic-shared-wifi"
+}

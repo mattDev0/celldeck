@@ -1,0 +1,70 @@
+{
+  "cmd": 1000,
+  "success": true,
+  "wlan24g_wifi_info": [
+    {
+      "mac": "02:00:00:00:00:12",
+      "ip": "192.0.2.12",
+      "ssid": "s200-test-24",
+      "interface": "ra0",
+      "rssi": "-58",
+      "txrate": "72",
+      "rxrate": "54",
+      "user": ""
+    }
+  ],
+  "wlan5g_wifi_info": [
+    {
+      "mac": "02:00:00:00:00:13",
+      "ip": "192.0.2.13",
+      "ssid": "s200-test-5",
+      "interface": "rai1",
+      "rssi": "-53",
+      "txrate": "433",
+      "rxrate": "390",
+      "user": ""
+    }
+  ],
+  "dhcp_list_info": [
+    {
+      "mac": "02:00:00:00:00:10",
+      "ip": "192.0.2.10",
+      "hostname": "s200-test-wifi",
+      "interface": "wlan"
+    },
+    {
+      "mac": "02:00:00:00:00:11",
+      "ip": "192.0.2.11",
+      "hostname": "s200-test-lan",
+      "interface": "eth"
+    },
+    {
+      "mac": "02:00:00:00:00:12",
+      "ip": "192.0.2.12",
+      "hostname": "s200-test-24",
+      "interface": "wlan1"
+    },
+    {
+      "mac": "02:00:00:00:00:13",
+      "ip": "192.0.2.13",
+      "hostname": "s200-test-5",
+      "interface": "wlan0-rai1"
+    }
+  ],
+  "offline_history_list_info": [
+    {
+      "mac": "02:00:00:00:00:21",
+      "ip": "192.0.2.21",
+      "hostname": "s200-test-offline",
+      "interface": "eth"
+    }
+  ],
+  "wlan24g_offline_list_info": [
+    {
+      "mac": "02:00:00:00:00:22",
+      "ip": "192.0.2.22",
+      "hostname": "s200-test-offline-wifi",
+      "interface": "wlan"
+    }
+  ]
+}
