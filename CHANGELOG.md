@@ -2,6 +2,12 @@
 
 Each release on GitHub uses the section for its version as its notes.
 
+## 1.2.1 — 2026-12-16
+
+### Fixed
+- **Live download and upload speed, and Session RX/TX, stayed at zero on the ZLT X17U.** Its firmware rejects the traffic command CellDeck read the counters from (cmd 18). When a router does that, CellDeck now switches to its other WAN byte counter (cmd 133) and stays on it.
+- **Live speed no longer flickers between 0 and spikes** on routers that refresh their byte counters only every few seconds (the X17U does, every 7–11 s). CellDeck now measures speed between counter updates and keeps showing it until the next one.
+
 ## 1.2.0 — 2026-12-15
 
 **Android:** installs over 1.1.0 and keeps your saved routers. If v1.0.x is installed, uninstall it first.

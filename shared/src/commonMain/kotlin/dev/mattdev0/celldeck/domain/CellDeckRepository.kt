@@ -9,6 +9,7 @@ import dev.mattdev0.celldeck.model.DiagToolMode
 import dev.mattdev0.celldeck.model.DiagnosticState
 import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterCapabilities
+import dev.mattdev0.celldeck.model.RouterCommands
 import dev.mattdev0.celldeck.model.RouterMismatch
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.RouterProbeResult
@@ -67,6 +68,8 @@ class CellDeckRepository(
 ) {
     private val probeService = RouterIdentityProbe(transport)
     private val speedEstimator = SpeedEstimator()
+    // Set once the active router rejects the traffic command as unknown; cleared when the router changes.
+    private var trafficUsesFallback = false
 
     private val _profiles = MutableStateFlow<List<RouterProfile>>(emptyList())
     val profiles: StateFlow<List<RouterProfile>> = _profiles.asStateFlow()
@@ -192,6 +195,23 @@ class CellDeckRepository(
     private suspend fun readOptional(profile: RouterProfile, cmd: Int): JsonObject? =
         runCatchingCancellable { session.getJson(profile, cmd) }.getOrNull()
             ?.takeUnless { it.isRejected() || ZltProtocol.isNoAuth(it) }
+
+    /**
+     * Reads the WAN byte counters behind live speed and session totals. Some firmware (the X17U, for
+     * one) rejects the usual command as unknown but reports the same counters in the fallback one, so
+     * switch to it once and stay there for this router.
+     */
+    private suspend fun readTraffic(profile: RouterProfile, commands: RouterCommands): JsonObject? {
+        val fallback = commands.trafficFallback
+        if (trafficUsesFallback && fallback != null) return readOptional(profile, fallback)
+        val primary = commands.traffic ?: return null
+        val json = runCatchingCancellable { session.getJson(profile, primary) }.getOrNull() ?: return null
+        if (json.isUnsupported() && fallback != null) {
+            trafficUsesFallback = true
+            return readOptional(profile, fallback)
+        }
+        return json.takeUnless { it.isRejected() || ZltProtocol.isNoAuth(it) }
+    }
 
     private fun JsonObject.failureReason(): String = str("message").ifBlank { "the router refused the change" }
 
@@ -321,6 +341,7 @@ class CellDeckRepository(
         diagJob?.cancel()
         session.clearSession()
         speedEstimator.reset()
+        trafficUsesFallback = false
         _capabilities.value = RouterCapabilities()
         _dashboard.value = DashboardState()
         _signal.value = SignalState()
@@ -343,7 +364,7 @@ class CellDeckRepository(
                 val signalRequest = async { session.getJson(profile, commands.signal) }
                 val clientRequest = async { readOptional(profile, commands.clients) }
                 val systemRequest = async { readOptional(profile, commands.system) }
-                val trafficRequest = commands.traffic?.let { cmd -> async { readOptional(profile, cmd) } }
+                val trafficRequest = commands.traffic?.let { async { readTraffic(profile, commands) } }
                 val modeRequest = async { readOptional(profile, commands.networkMode) }
                 val mobileDataRequest = async { readOptional(profile, commands.mobileDataStatus) }
                 val wifi24Request = commands.wifiClients24?.let { cmd -> async { readOptional(profile, cmd) } }

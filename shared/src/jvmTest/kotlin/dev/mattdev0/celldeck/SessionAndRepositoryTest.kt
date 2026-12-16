@@ -49,6 +49,10 @@ private class FakeRouterTransport : RouterHttpTransport {
     var failNextWithNoAuth = false
     var rejectWrites = false
     var currentNetworkMode = "C"
+    var rxBytes = 20_000_000L
+    var txBytes = 5_000_000L
+    var cmd18Supported = true
+    val requestedCmds = mutableListOf<Int>()
     val recordedPosts = mutableListOf<Pair<Int, String>>()
 
     private var activeSid = "VALID_SID_123"
@@ -57,6 +61,7 @@ private class FakeRouterTransport : RouterHttpTransport {
     override suspend fun post(url: String, body: String, timeoutMs: Long): HttpResponse {
         val obj = JsonSanitizer.parseObjectOrNull(body)!!
         val cmd = obj.intOrNull("cmd") ?: -1
+        requestedCmds += cmd
         val method = obj.str("method")
         val sid = obj.str("sessionId")
         recordedPosts.add(cmd to body)
@@ -116,7 +121,13 @@ private class FakeRouterTransport : RouterHttpTransport {
             207 -> ok(
                 """{"success":true,"cmd":207,"uptime":"12278","cpu_usage":"4.57","device_temperature":"45","memory":"167264 kB, 14200 kB","memoryFree":"14172 kB","board_type":"$currentModelBoard","idu_dev_type":"ZLT W154R PLUS","real_fwversion":"4.2.3","idu_firmware_version":"1.2.9"}""",
             )
-            18 -> ok("""{"success":true,"cmd":18,"rxBytes":"20000000","txBytes":"5000000","uptime":"12279"}""")
+            18 -> if (cmd18Supported) {
+                ok("""{"success":true,"cmd":18,"rxBytes":"$rxBytes","txBytes":"$txBytes","uptime":"12279"}""")
+            } else {
+                // Live X17U firmware rejects cmd 18 like this.
+                ok("""{"success":false,"cmd":18,"message":"Parameters of the CMD can't identify"}""")
+            }
+            133 -> ok("""{"success":true,"cmd":133,"wan_rx_bytes":"$rxBytes","wan_tx_bytes":"$txBytes","netWanRxRate":""}""")
             218 -> {
                 if (method == "POST") {
                     assertEquals(lastWriteToken, obj.str("token"))
@@ -220,6 +231,102 @@ class SessionAndRepositoryTest {
         val s2 = est.update(RouterModel.X20, 5_000L, 0L, 0L, 125.0, 15.0)
         assertEquals(40.0, s2.downMbps, 0.01)
         assertEquals(8.0, s2.upMbps, 0.01)
+    }
+
+    @Test
+    fun x17uHomeShowsLiveSpeedAndSessionTotalsFromByteCounters() = runTest {
+        val transport = FakeRouterTransport()
+        val x17u = RouterProfile(
+            id = "x17u",
+            name = "MTN X17U",
+            host = "192.168.0.1",
+            username = "admin",
+            password = "admin",
+            model = RouterModel.X17U,
+            deviceSn = "X17U860480087376532",
+            operatorName = "MTN-NG",
+        )
+        var now = 5_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val repo = CellDeckRepository(transport, InMemoryPersistence(listOf(x17u), "x17u"), scope, nowMs = { now })
+        repo.initialize()
+        repo.refreshHome()
+        assertEquals(20_000_000L, repo.dashboard.value.sessionRxBytes)
+
+        transport.rxBytes += 3_000_000L
+        transport.txBytes += 750_000L
+        now += 3_000L
+        repo.refreshHome()
+
+        assertEquals(8.0, repo.dashboard.value.downMbps, 0.01)
+        assertEquals(2.0, repo.dashboard.value.upMbps, 0.01)
+        assertEquals(23_000_000L, repo.dashboard.value.sessionRxBytes)
+        assertEquals(5_750_000L, repo.dashboard.value.sessionTxBytes)
+        assertEquals(27826.35, repo.dashboard.value.monthlyTotalMb!!, 0.01)
+    }
+
+    @Test
+    fun speedFollowsCountersThatOnlyUpdateEveryFewSeconds() {
+        // Recorded on a live X17U during a 2 MB/s (16.8 Mbit/s) download: CellDeck polls every
+        // ~3.7 s, but the router refreshes wan_rx_bytes only every 7-11 s.
+        val trace = listOf(
+            0L to 754_802_611L, 2_700L to 754_802_611L, 6_300L to 756_703_453L, 10_000L to 756_703_453L,
+            13_700L to 756_703_453L, 17_400L to 771_006_481L, 21_100L to 771_006_481L, 24_700L to 790_725_756L,
+            28_400L to 790_725_756L, 32_200L to 790_725_756L, 35_900L to 813_085_483L, 39_600L to 813_085_483L,
+            43_300L to 813_085_483L, 47_000L to 834_156_933L,
+        )
+        val est = SpeedEstimator()
+        val readings = trace.map { (t, rx) -> t to est.update(RouterModel.X17U, t, rx, rx / 20, null, null).downMbps }
+
+        val duringDownload = readings.filter { (t, _) -> t >= 17_400L }
+        assertTrue(duringDownload.all { (_, mbps) -> mbps in 10.0..25.0 }, "no zeros or spikes: $duringDownload")
+        assertEquals(15.2, readings.last().second, 0.1)
+
+        // Traffic stops: the speed is kept for 1.5x the longest recent gap (11.2 s here), then drops to 0.
+        assertEquals(15.2, est.update(RouterModel.X17U, 60_000L, 834_156_933L, 834_156_933L / 20, null, null).downMbps, 0.1)
+        assertEquals(0.0, est.update(RouterModel.X17U, 64_000L, 834_156_933L, 834_156_933L / 20, null, null).downMbps)
+    }
+
+    @Test
+    fun x17uFallsBackToCmd133WhenCmd18IsUnknown() = runTest {
+        val transport = FakeRouterTransport().apply { cmd18Supported = false }
+        val x17u = RouterProfile(
+            id = "x17u",
+            name = "MTN X17U",
+            host = "192.168.0.1",
+            username = "admin",
+            password = "admin",
+            model = RouterModel.X17U,
+            deviceSn = "X17U860480087376532",
+            operatorName = "MTN-NG",
+        )
+        var now = 5_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val repo = CellDeckRepository(transport, InMemoryPersistence(listOf(x17u), "x17u"), scope, nowMs = { now })
+        repo.initialize()
+        repo.refreshHome()
+        assertEquals(20_000_000L, repo.dashboard.value.sessionRxBytes)
+        val cmd18Requests = transport.requestedCmds.count { it == 18 }
+
+        transport.rxBytes += 3_000_000L
+        transport.txBytes += 750_000L
+        now += 3_000L
+        repo.refreshHome()
+        now += 3_000L
+        repo.refreshHome()
+
+        assertEquals(cmd18Requests, transport.requestedCmds.count { it == 18 }, "cmd 18 is not retried once rejected")
+        // The counters did not move on the last poll, so the last measured speed is kept.
+        assertEquals(8.0, repo.dashboard.value.downMbps, 0.01)
+        assertEquals(23_000_000L, repo.dashboard.value.sessionRxBytes)
+        assertEquals(5_750_000L, repo.dashboard.value.sessionTxBytes)
+
+        transport.rxBytes += 12_000_000L
+        transport.txBytes += 1_500_000L
+        now += 3_000L
+        repo.refreshHome()
+        assertEquals(16.0, repo.dashboard.value.downMbps, 0.01)
+        assertEquals(2.0, repo.dashboard.value.upMbps, 0.01)
     }
 
     @Test
