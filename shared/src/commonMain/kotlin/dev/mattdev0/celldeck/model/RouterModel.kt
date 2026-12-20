@@ -13,6 +13,8 @@ enum class RouterModel(
     val usesFlowWindowSpeed: Boolean,
     val commands: RouterCommands = RouterCommands(),
     val rebootType: Int = 1,
+    /** Set for firmware that names commands by UUID; see [CommandIds]. */
+    val commandIds: CommandIds? = null,
 ) {
     X17U(
         displayName = "ZLT X17U",
@@ -52,6 +54,33 @@ enum class RouterModel(
             wifiReadyStatus = 417,
         ),
         rebootType = 2,
+    ),
+
+    /**
+     * ZLT S200 on Inwi firmware 8.x: the Orange S200's commands, named by UUID. Network mode, mobile
+     * data and Wi-Fi writes have no known UUID yet, so they report as unsupported.
+     */
+    S200_V8(
+        displayName = "ZLT S200 (firmware 8)",
+        defaultUsername = "admin",
+        usesNumericDiagUrl = true,
+        usesFlowWindowSpeed = false,
+        commands = RouterCommands(
+            signal = 1002,
+            traffic = null,
+            system = 1001,
+            clients = 1000,
+            wifiClients24 = null,
+            wifiClients5 = null,
+            neighbours = 1009,
+            networkMode = 256,
+            mobileDataStatus = 1021,
+            wifiStatus = 1005,
+            wifiConfigStatus = 1003,
+            wifiReadyStatus = null,
+        ),
+        rebootType = 2,
+        commandIds = CommandIds.INWI_S200_V8,
     ),
     GENERIC_ZLT(
         displayName = "ZLT Router",

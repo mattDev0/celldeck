@@ -187,6 +187,7 @@ class CellDeckRepository(
 
     private fun JsonObject.isUnsupported(): Boolean = isRejected() &&
         (str("message").equals("Parameters of the CMD can't identify", ignoreCase = true) ||
+            str("message") == ZltProtocol.UNSUPPORTED_ON_FIRMWARE ||
             str("message").uppercase() in setOf("NOT_SUPPORTED", "UNSUPPORTED"))
 
     private fun JsonObject.isLockProbeResponse(): Boolean =
@@ -571,7 +572,8 @@ class CellDeckRepository(
                 val modeRequest = async { readOptional(profile, commands.networkMode) }
                 val c205 = signalRequest.await()?.let(ZltProtocol::parseCmd205) ?: return@coroutineScope
                 val neighbours = neighboursRequest.await()?.let { json ->
-                    if (commands.neighbours == 1004) ZltProtocol.parseCmd1004(json) else ZltProtocol.parseCmd342(json)
+                    // The S200 reports `lte_info` / `nr_info` in cmd 1004 (Orange) or 1009 (Inwi firmware 8).
+                    if (commands.neighbours == 342) ZltProtocol.parseCmd342(json) else ZltProtocol.parseCmd1004(json)
                 }.orEmpty()
                 val modeCode = modeRequest.await()?.str("networkMode").orEmpty()
                     .ifBlank { _signal.value.networkModeCode }

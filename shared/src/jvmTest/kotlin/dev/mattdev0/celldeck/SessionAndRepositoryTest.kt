@@ -34,6 +34,7 @@ import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -45,6 +46,8 @@ private class FakeRouterTransport : RouterHttpTransport {
     var expectedUser = "admin"
     var expectedPass = "admin"
     var loginAttempts = 0
+    /** When set, cmd 100 answers with this body instead of checking the credentials. */
+    var loginRejectionBody: String? = null
     var writeTokensIssued = 0
     var failNextWithNoAuth = false
     var rejectWrites = false
@@ -81,6 +84,7 @@ private class FakeRouterTransport : RouterHttpTransport {
         }
         if (cmd == 100) {
             loginAttempts++
+            loginRejectionBody?.let { return ok(it) }
             val user = obj.str("username")
             val passHash = obj.str("passwd")
             val expectedHash = Sha256.hex("CHALLENGE_TOK$expectedPass")
@@ -502,5 +506,36 @@ class SessionAndRepositoryTest {
         assertEquals(postsBefore, transport.recordedPosts.size)
         assertEquals("Couldn't apply cell lock: EARFCN must be a number", repo.actionBanner.value)
         scope.cancel()
+    }
+
+    @Test
+    fun loginRejectedOnlyBySuccessFalseIsNotTreatedAsSession() = runTest {
+        val rejections = listOf(
+            """{"success":false,"cmd":100,"message":"NO_AUTH"}""" to "Router rejected login (NO_AUTH)",
+            """{"success":"false","cmd":100}""" to "Router rejected login",
+        )
+        for ((rejection, expectedMessage) in rejections) {
+            val transport = FakeRouterTransport().apply { loginRejectionBody = rejection }
+            var now = 1_000L
+            val session = RouterSession(transport, nowMs = { now })
+            val profile = RouterProfile("1", "S200", "192.168.1.1", "admin", "admin", RouterModel.S200)
+
+            val fail = assertIs<RouterAuthException>(runCatching { session.getJson(profile, 1002) }.exceptionOrNull())
+            assertEquals(expectedMessage, fail.message)
+            assertTrue(fail.credentialsRejected)
+            assertEquals(1, transport.loginAttempts)
+            assertFalse(1002 in transport.requestedCmds, "no data request may go out without a session")
+
+            // Past the cooldown, background refreshes still must not resend the rejected login.
+            now += 120_000L
+            assertIs<RouterAuthException>(runCatching { session.getJson(profile, 1002) }.exceptionOrNull())
+            assertEquals(1, transport.loginAttempts)
+
+            // Retry logs in again, and a login the router accepts gives a working session.
+            transport.loginRejectionBody = null
+            session.allowLoginRetry()
+            assertEquals("-59", session.getJson(profile, 205).str("RSRP"))
+            assertEquals(2, transport.loginAttempts)
+        }
     }
 }

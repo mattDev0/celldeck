@@ -8,6 +8,7 @@ import dev.mattdev0.celldeck.net.RouterAuthException
 import dev.mattdev0.celldeck.net.RouterHttpTransport
 import dev.mattdev0.celldeck.net.RouterNetworkException
 import dev.mattdev0.celldeck.net.ZltProtocol
+import dev.mattdev0.celldeck.net.boolOrNull
 import dev.mattdev0.celldeck.net.intOrNull
 import dev.mattdev0.celldeck.net.str
 import kotlinx.coroutines.sync.Mutex
@@ -74,7 +75,13 @@ class RouterSession(
         if (sid.isBlank()) return
         runCatchingCancellable {
             val url = ZltProtocol.endpointUrl(profile.host)
-            val body = ZltProtocol.buildRequest(cmd = 101, method = "POST", sessionId = sid)
+            if (profile.isUnknownCommand(101, "POST")) return@runCatchingCancellable
+            val body = ZltProtocol.buildRequest(
+                cmd = 101,
+                method = "POST",
+                sessionId = sid,
+                commandId = profile.commandId(101, "POST"),
+            )
             transport.post(url, body, timeoutMs = 4_000L)
         }.onFailure { /* Best effort: the router expires idle sessions on its own. */ }
         clearSession()
@@ -103,9 +110,11 @@ class RouterSession(
         extra: Map<String, JsonElement> = emptyMap(),
         timeoutMs: Long = 10_000L,
     ): String {
+        if (profile.isUnknownCommand(cmd, "GET")) return ZltProtocol.unsupportedResponse(cmd).toString()
         val sid = ensureLoggedIn(profile)
         val url = ZltProtocol.endpointUrl(profile.host)
-        val body = ZltProtocol.buildRequest(cmd, "GET", sid, subcmd = subcmd, extra = extra)
+        val commandId = profile.commandId(cmd, "GET")
+        val body = ZltProtocol.buildRequest(cmd, "GET", sid, subcmd = subcmd, extra = extra, commandId = commandId)
         val resp = transport.post(url, body, timeoutMs = timeoutMs)
         val maybeObj = JsonSanitizer.parseObjectOrNull(resp.body)
         if (maybeObj != null && ZltProtocol.isNoAuth(maybeObj)) {
@@ -113,7 +122,9 @@ class RouterSession(
                 clearSession()
                 loginInternal(profile)
             }
-            val retryBody = ZltProtocol.buildRequest(cmd, "GET", freshSid, subcmd = subcmd, extra = extra)
+            val retryBody = ZltProtocol.buildRequest(
+                cmd, "GET", freshSid, subcmd = subcmd, extra = extra, commandId = commandId,
+            )
             return transport.post(url, retryBody, timeoutMs = timeoutMs).body
         }
         return resp.body
@@ -128,11 +139,13 @@ class RouterSession(
         withWriteToken: Boolean,
         timeoutMs: Long,
     ): JsonObject {
+        // Firmware that names commands by UUID: without a known ID the command can't be sent at all.
+        if (profile.isUnknownCommand(cmd, method)) return ZltProtocol.unsupportedResponse(cmd)
         val url = ZltProtocol.endpointUrl(profile.host)
         var sid = ensureLoggedIn(profile)
 
         repeat(2) { attempt ->
-            val token = if (withWriteToken) fetchWriteToken(url, sid) else null
+            val token = if (withWriteToken) fetchWriteToken(profile, url, sid) else null
             val body = ZltProtocol.buildRequest(
                 cmd = cmd,
                 method = method,
@@ -140,6 +153,7 @@ class RouterSession(
                 token = token,
                 subcmd = subcmd,
                 extra = extra,
+                commandId = profile.commandId(cmd, method),
             )
             val resp = transport.post(url, body, timeoutMs = timeoutMs)
             val obj = JsonSanitizer.parseObjectOrNull(resp.body)
@@ -157,8 +171,13 @@ class RouterSession(
         throw RouterAuthException("Session expired for cmd $cmd")
     }
 
-    private suspend fun fetchWriteToken(url: String, sid: String): String? {
-        val req = ZltProtocol.buildRequest(cmd = 233, method = "GET", sessionId = sid)
+    private suspend fun fetchWriteToken(profile: RouterProfile, url: String, sid: String): String? {
+        val req = ZltProtocol.buildRequest(
+            cmd = 233,
+            method = "GET",
+            sessionId = sid,
+            commandId = profile.commandId(233, "GET"),
+        )
         val resp = runCatchingCancellable { transport.post(url, req, timeoutMs = 5_000L) }.getOrNull() ?: return null
         val obj = JsonSanitizer.parseObjectOrNull(resp.body) ?: return null
         return obj.str("token").takeIf { it.isNotBlank() }
@@ -186,7 +205,12 @@ class RouterSession(
         }
 
         val url = ZltProtocol.endpointUrl(profile.host)
-        val lockReq = ZltProtocol.buildRequest(cmd = 232, method = "GET", sessionId = "")
+        val lockReq = ZltProtocol.buildRequest(
+            cmd = 232,
+            method = "GET",
+            sessionId = "",
+            commandId = profile.commandId(232, "GET"),
+        )
         val lockResp = transport.post(url, lockReq, timeoutMs = 6_000L)
         val lockObj = JsonSanitizer.parseObjectOrNull(lockResp.body)
             ?: throw RouterNetworkException("Invalid login challenge from ${profile.host}")
@@ -205,16 +229,27 @@ class RouterSession(
 
         val generatedSid = generateSessionId()
         val passwdHash = Sha256.hex(token + profile.password)
-        val loginReq = ZltProtocol.buildRequest(
-            cmd = 100,
-            method = "POST",
-            sessionId = generatedSid,
-            extra = mapOf(
+        val loginExtra = if (profile.model.commandIds != null) {
+            // UUID firmware: the same fields as its web UI, which also sends the challenge token.
+            mapOf(
+                "username" to JsonPrimitive(profile.username),
+                "passwd" to JsonPrimitive(passwdHash),
+                "token" to JsonPrimitive(token),
+            )
+        } else {
+            mapOf(
                 "username" to JsonPrimitive(profile.username),
                 "passwd" to JsonPrimitive(passwdHash),
                 "isAutoUpgrade" to JsonPrimitive("1"),
                 "isCheckPasswd" to JsonPrimitive("1"),
-            ),
+            )
+        }
+        val loginReq = ZltProtocol.buildRequest(
+            cmd = 100,
+            method = "POST",
+            sessionId = generatedSid,
+            extra = loginExtra,
+            commandId = profile.commandId(100, "POST"),
         )
         val loginResp = transport.post(url, loginReq, timeoutMs = 8_000L)
         val loginObj = JsonSanitizer.parseObjectOrNull(loginResp.body)
@@ -236,15 +271,22 @@ class RouterSession(
             throw RouterAuthException(detail, lockoutRemainingSeconds = cooldownSec, credentialsRejected = true)
         }
 
-        val returnedSid = loginObj.str("sessionId").ifBlank { generatedSid }
+        // Some firmware rejects a login with only `success: false` (as a boolean or a string) and no
+        // `login_fail` field. Check that before falling back to the generated session ID, or the app
+        // would treat the rejection as a login and then report every request as an expired session.
         val auth = loginObj.str("AUTH")
-        if (auth.equals("NO_AUTH", ignoreCase = true) ||
-            (loginObj["success"]?.toString() == "false" && returnedSid.isBlank())
-        ) {
+        if (auth.equals("NO_AUTH", ignoreCase = true) || loginObj.boolOrNull("success") == false) {
             recordCooldown(pKey, 60)
             rejectedCredsKey = pKey
-            throw RouterAuthException("Router rejected login", lockoutRemainingSeconds = 60, credentialsRejected = true)
+            clearSession()
+            val routerMessage = loginObj.str("message").takeIf { it.isNotBlank() }
+            throw RouterAuthException(
+                message = "Router rejected login" + (routerMessage?.let { " ($it)" } ?: ""),
+                lockoutRemainingSeconds = 60,
+                credentialsRejected = true,
+            )
         }
+        val returnedSid = loginObj.str("sessionId").ifBlank { generatedSid }
 
         activeProfileKey = pKey
         sessionId = returnedSid
@@ -264,6 +306,12 @@ class RouterSession(
         val r2 = Random.nextDouble().toString()
         return Md5.hex(r1) + Md5.hex(r2)
     }
+
+    private fun RouterProfile.commandId(cmd: Int, method: String): String? = model.commandIds?.idFor(cmd, method)
+
+    /** True on UUID firmware when the app knows no ID for this command. */
+    private fun RouterProfile.isUnknownCommand(cmd: Int, method: String): Boolean =
+        model.commandIds != null && commandId(cmd, method) == null
 
     private fun credsKey(profile: RouterProfile): String =
         "${profile.host.trim()}|${profile.username}|${profile.password}"

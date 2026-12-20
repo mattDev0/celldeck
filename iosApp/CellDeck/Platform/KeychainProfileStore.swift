@@ -122,6 +122,7 @@ final class KeychainProfileStore: IosProfilePersistence {
         case "X20": return .x20
         case "X17M": return .x17m
         case "S200": return .s200
+        case "S200_V8": return .s200V8
         default: return .genericZlt
         }
     }
@@ -132,6 +133,7 @@ final class KeychainProfileStore: IosProfilePersistence {
         case .x20: return "X20"
         case .x17m: return "X17M"
         case .s200: return "S200"
+        case .s200V8: return "S200_V8"
         default: return "GENERIC_ZLT"
         }
     }

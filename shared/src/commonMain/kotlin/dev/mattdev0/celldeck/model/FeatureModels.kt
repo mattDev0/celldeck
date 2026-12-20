@@ -138,14 +138,15 @@ object NetworkModes {
 
     fun optionsFor(model: RouterModel): List<NetworkModeOption> = when (model) {
         RouterModel.X17U -> X17U_OPTIONS
-        RouterModel.S200 -> S200_OPTIONS
+        RouterModel.S200, RouterModel.S200_V8 -> S200_OPTIONS
         RouterModel.X20, RouterModel.X17M, RouterModel.GENERIC_ZLT -> STANDARD_OPTIONS
     }
 
     fun optionsFor(model: RouterModel, currentCode: String): List<NetworkModeOption> {
         // On Orange, display_mode 6E offers E as Auto even when the current mode is 1E.
         val options = optionsFor(model)
-        if (model != RouterModel.S200 || !currentCode.equals("1E", ignoreCase = true)) return options
+        val isS200 = model == RouterModel.S200 || model == RouterModel.S200_V8
+        if (!isS200 || !currentCode.equals("1E", ignoreCase = true)) return options
         val current = NetworkModeOption("1E", "Automatic (5G SA / NSA / 4G / 3G)", "Current mode")
         return listOf(current) + options
     }

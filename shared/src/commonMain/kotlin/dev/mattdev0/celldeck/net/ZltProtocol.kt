@@ -94,9 +94,11 @@ object ZltProtocol {
         token: String? = null,
         subcmd: Int? = null,
         extra: Map<String, JsonElement> = emptyMap(),
+        /** The command's UUID on firmware that names commands that way; replaces the number in `cmd`. */
+        commandId: String? = null,
     ): String {
         val obj = buildJsonObject {
-            put("cmd", cmd)
+            if (commandId != null) put("cmd", commandId) else put("cmd", cmd)
             put("method", method)
             put("sessionId", sessionId)
             if (token != null) put("token", token)
@@ -104,6 +106,16 @@ object ZltProtocol {
             extra.forEach { (k, v) -> put(k, v) }
         }
         return obj.toString()
+    }
+
+    /** Shown when the app knows no way to send a command on this router's firmware. */
+    const val UNSUPPORTED_ON_FIRMWARE = "Not supported on this router's firmware yet"
+
+    /** The answer for a command this firmware has no known ID for, built without contacting the router. */
+    fun unsupportedResponse(cmd: Int): JsonObject = buildJsonObject {
+        put("cmd", cmd)
+        put("success", false)
+        put("message", UNSUPPORTED_ON_FIRMWARE)
     }
 
     fun isLimitedAccess(obj: JsonObject): Boolean {
