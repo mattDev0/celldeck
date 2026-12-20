@@ -136,17 +136,33 @@ object NetworkModes {
         NetworkModeOption(code = "6", label = "3G / 4G Only", shortLabel = "3G/4G"),
     )
 
+    /**
+     * Inwi firmware 8: the modes its web UI offers for both Moroccan configurations. Auto is the
+     * router's own automatic code, so [optionsFor] with the current code replaces 1E with it.
+     */
+    private val S200_V8_OPTIONS = listOf(
+        NetworkModeOption(code = "1E", label = "Automatic (5G / 4G / 3G)", shortLabel = "Auto"),
+        NetworkModeOption(code = "C", label = "5G NSA Only", shortLabel = "5G NSA"),
+        NetworkModeOption(code = "4", label = "4G Only", shortLabel = "4G Only"),
+        NetworkModeOption(code = "2", label = "3G Only", shortLabel = "3G Only"),
+    )
+
     fun optionsFor(model: RouterModel): List<NetworkModeOption> = when (model) {
         RouterModel.X17U -> X17U_OPTIONS
-        RouterModel.S200, RouterModel.S200_V8 -> S200_OPTIONS
+        RouterModel.S200 -> S200_OPTIONS
+        RouterModel.S200_V8 -> S200_V8_OPTIONS
         RouterModel.X20, RouterModel.X17M, RouterModel.GENERIC_ZLT -> STANDARD_OPTIONS
     }
 
     fun optionsFor(model: RouterModel, currentCode: String): List<NetworkModeOption> {
         // On Orange, display_mode 6E offers E as Auto even when the current mode is 1E.
         val options = optionsFor(model)
-        val isS200 = model == RouterModel.S200 || model == RouterModel.S200_V8
-        if (!isS200 || !currentCode.equals("1E", ignoreCase = true)) return options
+        if (model == RouterModel.S200_V8) {
+            val auto = currentCode.trim().uppercase()
+            if (auto.isEmpty() || options.any { it.code == auto }) return options
+            return options.map { if (it.shortLabel == "Auto") it.copy(code = auto) else it }
+        }
+        if (model != RouterModel.S200 || !currentCode.equals("1E", ignoreCase = true)) return options
         val current = NetworkModeOption("1E", "Automatic (5G SA / NSA / 4G / 3G)", "Current mode")
         return listOf(current) + options
     }

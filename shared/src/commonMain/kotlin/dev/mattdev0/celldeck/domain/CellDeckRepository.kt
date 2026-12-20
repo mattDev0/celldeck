@@ -820,10 +820,20 @@ class CellDeckRepository(
 
     suspend fun setNetworkMode(modeCode: String): Result<Unit> = userAction("Couldn't change network mode") {
         val profile = _activeProfile.value ?: error("no router selected")
+        val extra = buildMap {
+            put("networkMode", JsonPrimitive(modeCode))
+            if (profile.model == RouterModel.S200_V8) {
+                // Like its web UI: keep the RedCap setting it reports and send mode5g 0.
+                val current = session.getJson(profile, profile.model.commands.networkMode)
+                if (current.isRejected()) error(current.failureReason())
+                put("redCap", JsonPrimitive(current.str("redCap").ifBlank { "0" }))
+                put("mode5g", JsonPrimitive("0"))
+            }
+        }
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = profile.model.commands.networkMode,
-            extra = mapOf("networkMode" to JsonPrimitive(modeCode)),
+            extra = extra,
             timeoutMs = 15_000L,
         )
         if (!ZltProtocol.isSuccessOk(resp)) error(resp.failureReason())

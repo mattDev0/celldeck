@@ -57,8 +57,8 @@ enum class RouterModel(
     ),
 
     /**
-     * ZLT S200 on Inwi firmware 8.x: the Orange S200's commands, named by UUID. Network mode, mobile
-     * data and Wi-Fi writes have no known UUID yet, so they report as unsupported.
+     * ZLT S200 on Inwi firmware 8.x: the Orange S200's commands, named by UUID. Its loop info (1005)
+     * carries `dialMode`. The mobile data switch and Wi-Fi writes are not supported yet.
      */
     S200_V8(
         displayName = "ZLT S200 (firmware 8)",
@@ -74,10 +74,10 @@ enum class RouterModel(
             wifiClients5 = null,
             neighbours = 1009,
             networkMode = 256,
-            mobileDataStatus = 1021,
+            mobileDataStatus = 1005,
             wifiStatus = 1005,
             wifiConfigStatus = 1003,
-            wifiReadyStatus = null,
+            wifiReadyStatus = 417,
         ),
         rebootType = 2,
         commandIds = CommandIds.INWI_S200_V8,

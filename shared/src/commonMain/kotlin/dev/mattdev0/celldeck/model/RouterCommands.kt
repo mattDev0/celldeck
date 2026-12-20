@@ -52,11 +52,19 @@ class CommandIds(
                 // Per-band Wi-Fi settings, read with subcmd 0 like the Orange S200's cmd 2 and 211.
                 2 to "79e44d29-789a-47d5-ab6a-692f43841fc9",
                 211 to "bd9f2e03-1fc4-4b7c-bcda-8bfb6550aa88",
+                256 to "371dce21-2ba8-48e3-befe-79337182358f",
+                // `wifiStatus` "1" once the radios are up, like the Orange S200's cmd 417.
+                417 to "d4c25573-520b-49b4-af04-a7912ad3ad86",
+                // Ping and traceroute: status (subcmd 2) and result file (cmd 204, subcmd 168).
+                168 to "f2007b46-fd24-41b3-bf8f-4732e087af4f",
+                204 to "2a492ffa-dabe-4027-9bab-a83c5f8ca425",
             ),
             writes = mapOf(
                 100 to "d2aa9843-494b-4947-9621-a46ec652ecd9",
                 101 to "677d89ca-2e5c-4481-81e3-cb6965ae77da",
                 6 to "7a9cfe11-78bb-43aa-8041-4bcb0b839565",
+                256 to "371dce21-2ba8-48e3-befe-79337182358f",
+                168 to "f2007b46-fd24-41b3-bf8f-4732e087af4f",
             ),
         )
     }

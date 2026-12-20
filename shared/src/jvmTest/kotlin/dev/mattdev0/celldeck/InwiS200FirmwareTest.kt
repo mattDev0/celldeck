@@ -6,6 +6,7 @@ import dev.mattdev0.celldeck.domain.ConnectionStatus
 import dev.mattdev0.celldeck.domain.ProfilePersistence
 import dev.mattdev0.celldeck.domain.RouterIdentityProbe
 import dev.mattdev0.celldeck.model.CommandIds
+import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterModel
 import dev.mattdev0.celldeck.model.RouterProfile
 import dev.mattdev0.celldeck.net.HttpResponse
@@ -103,13 +104,45 @@ class InwiS200FirmwareTest {
         transport.requests.clear()
         val numericBefore = transport.numericRequests
 
-        val mode = repository.setNetworkMode("4")
         val data = repository.toggleMobileData(false)
 
-        assertEquals(ZltProtocol.UNSUPPORTED_ON_FIRMWARE, mode.exceptionOrNull()?.message)
         assertEquals(ZltProtocol.UNSUPPORTED_ON_FIRMWARE, data.exceptionOrNull()?.message)
         assertTrue(transport.requests.none { it.str("method") == "POST" })
         assertEquals(numericBefore, transport.numericRequests)
+    }
+
+    @Test
+    fun homeShowsMobileDataAndNetworkModeFromTheRouter() = runTest {
+        val repository = connectedRepository(InwiFirmwareTransport())
+
+        assertTrue(repository.dashboard.value.mobileDataEnabled)
+        assertEquals("1E", repository.dashboard.value.networkModeCode)
+        assertEquals("Automatic", repository.dashboard.value.networkModeLabel)
+    }
+
+    @Test
+    fun networkModeSaveMatchesTheWebUi() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+
+        assertTrue(repository.setNetworkMode("4").isSuccess)
+
+        val save = transport.requests.single { it.str("method") == "POST" && it.str("cmd") == ids(256, "POST") }
+        assertEquals("4", save.str("networkMode"))
+        assertEquals("1", save.str("redCap"))
+        assertEquals("0", save.str("mode5g"))
+        assertEquals(InwiFirmwareTransport.WRITE_TOKEN, save.str("token"))
+        assertEquals("4", transport.networkMode)
+        assertEquals("4", repository.dashboard.value.networkModeCode)
+    }
+
+    @Test
+    fun networkModeOptionsUseTheRoutersOwnAutoCode() {
+        val base = NetworkModes.optionsFor(RouterModel.S200_V8)
+        assertEquals(listOf("1E", "C", "4", "2"), base.map { it.code })
+        assertEquals(listOf("E", "C", "4", "2"), NetworkModes.optionsFor(RouterModel.S200_V8, "E").map { it.code })
+        assertEquals(base, NetworkModes.optionsFor(RouterModel.S200_V8, "4"))
+        assertEquals(base, NetworkModes.optionsFor(RouterModel.S200_V8, ""))
     }
 
     @Test
@@ -165,12 +198,14 @@ private class InwiFirmwareTransport : RouterHttpTransport {
     var sentCredentials = false
         private set
 
-    private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211)
+    private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211, 256, 417, 168, 204)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "GET")) }
-    private val writes = listOf(100, 101, 6)
+    private val writes = listOf(100, 101, 6, 256, 168)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "POST")) }
     val knownIds = reads.keys + writes.keys
     private var activeSid = ""
+    var networkMode = "1E"
+        private set
 
     override suspend fun post(url: String, body: String, timeoutMs: Long): HttpResponse {
         val request = Json.parseToJsonElement(body).jsonObject
@@ -210,7 +245,15 @@ private class InwiFirmwareTransport : RouterHttpTransport {
             1001 -> ok(fixture("system-1001"))
             1002 -> ok(fixture("signal-1002-nsa"))
             1003 -> ok(fixture("wifi-1003"))
-            1005 -> ok(fixture("status-1005"))
+            1005 -> ok(fixture("status-1005").replaceFirst("{", """{"dialMode":"1","""))
+            417 -> ok("""{"cmd":417,"success":true,"wifiStatus":"1"}""")
+            256 -> if (method == "POST") {
+                if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":256,"success":false,"message":"token error"}""")
+                networkMode = request.str("networkMode")
+                ok("""{"cmd":256,"success":true}""")
+            } else {
+                ok("""{"cmd":256,"success":true,"networkMode":"$networkMode","redCap":"1","mode5g":"0","nw_5g_prio_sw":"0"}""")
+            }
             1009 -> ok(fixture("neighbours-1004"))
             133 -> ok("""{"cmd":133,"success":true}""")
             2 -> ok(fixture("wifi-2"))
