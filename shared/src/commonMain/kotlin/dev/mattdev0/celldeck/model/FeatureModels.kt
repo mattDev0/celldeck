@@ -50,6 +50,8 @@ data class SmsBoxState(
     val unreadCount: Int = 0,
     val inboxFull: Boolean = false,
     val outboxFull: Boolean = false,
+    /** Set when the router can't read SMS at all; the SMS tab shows it in place of the inbox. */
+    val unavailableReason: String? = null,
 )
 
 enum class DiagToolMode { PING, TRACEROUTE }

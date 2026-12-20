@@ -2,6 +2,28 @@
 
 Each release on GitHub uses the section for its version as its notes.
 
+## 1.3.0 — 2026-12-20
+
+**Android:** installs over 1.1.0 and later and keeps your saved routers.
+
+### Added
+- **ZLT S200 on Inwi firmware 8.x** (Inwi Morocco; the router shows software 8.1.15.1). This firmware names every command by an ID instead of a number, so earlier versions couldn't log in and showed "Router session expired". CellDeck now detects it before login and shows signal and bands, neighbour cells, live speed, session and monthly data use, connected devices, temperature, CPU and uptime. Mobile Data shows whether data is on, and network mode, ping, traceroute and reboot work on it. Tested on a real Inwi S200 by @yyzza5.
+- On that firmware, network mode offers Automatic, 5G NSA Only, 4G Only and 3G Only, the modes its own web page offers.
+
+### Changed
+- An S200 on firmware 8 saved as a generic "ZLT Router" switches to the new model automatically.
+- The SMS tab says when the router's firmware can't read SMS, instead of showing an empty inbox.
+
+### Fixed
+- **A router that refused the login could be treated as logged in** when its reply only said the login failed (`success: false` or `NO_AUTH`), so every reading then failed with "Router session expired". CellDeck now shows "Router rejected login" and waits before trying again.
+
+### Known limitations
+- S200 on Inwi firmware 8.x: saving Wi-Fi settings, the Mobile Data switch, band and cell lock, and SMS aren't supported yet. CellDeck says so instead of sending the request. Wi-Fi settings can still be viewed.
+- S200 on Inwi firmware 8.x: Devices follows the router's own list of connected devices, the same one its web page shows, so a device that joins or leaves can take a while to show up or disappear.
+
+### Thanks
+- @yyzza5 tested each build on their Inwi S200 and shared the router's web page scripts, which mapped its commands.
+
 ## 1.2.1 — 2026-12-16
 
 ### Fixed

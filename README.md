@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.2.1)</strong></a>
+  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.3.0)</strong></a>
 </p>
 
 ## Screenshots
@@ -41,14 +41,15 @@ Auto-detects ZLT CGI routers on the local gateway (`192.168.0.1` or current Wi-F
 - **ZLT X17U + W154R PLUS** (MTN 5G ODU)
 - **ZLT X17M / W304VA PRO** (Airtel 5G Router)
 - **ZLT S200 / Darbox 5G S200** (Orange Morocco 5G router)
+- **ZLT S200 on Inwi firmware 8.x** (Inwi Morocco): monitoring, network mode, ping, traceroute and reboot. Saving Wi-Fi, the Mobile Data switch, band and cell lock and SMS aren't supported yet.
 - **ZLT X20** and compatible ZLT CGI routers
 
 ## Download & Install
 
 Grab the binaries from the [latest release](https://github.com/mattDev0/celldeck/releases/latest):
 
-- **Android (`CellDeck-1.2.1.apk`):** Requires Android 8.0+ (API 26+). Updates 1.1.0 and later in place. If v1.0.x is installed, uninstall it first: 1.1.0 was the first build signed with the permanent release key.
-- **iOS (`CellDeck-1.2.1.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
+- **Android (`CellDeck-1.3.0.apk`):** Requires Android 8.0+ (API 26+). Updates 1.1.0 and later in place. If v1.0.x is installed, uninstall it first: 1.1.0 was the first build signed with the permanent release key.
+- **iOS (`CellDeck-1.3.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
 
 ## Project Structure & Build
 
@@ -79,5 +80,6 @@ Signing uses these repository secrets: `CELLDECK_KEYSTORE_BASE64` (the keystore,
 
 - [@mattDev0](https://github.com/mattDev0): author and maintainer.
 - [@lhaj9](https://github.com/lhaj9): ZLT S200 support, mapped from the router's API and tested on real hardware ([#4](https://github.com/mattDev0/celldeck/pull/4)).
+- [@yyzza5](https://github.com/yyzza5): tested ZLT S200 support on Inwi firmware 8.x on their own router and shared its web page scripts, which mapped the router's commands.
 
 Support for another router is welcome: open an issue with its model and its masked API responses, as in [#3](https://github.com/mattDev0/celldeck/issues/3).

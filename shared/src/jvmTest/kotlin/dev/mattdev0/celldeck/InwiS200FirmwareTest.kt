@@ -112,6 +112,23 @@ class InwiS200FirmwareTest {
     }
 
     @Test
+    fun smsTabSaysUnsupportedInsteadOfAnEmptyInbox() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        transport.requests.clear()
+        val numericBefore = transport.numericRequests
+        val bannerBefore = repository.actionBanner.value
+
+        val sms = repository.refreshSms().getOrThrow()
+
+        assertEquals("SMS isn't supported on this router's firmware yet.", sms.unavailableReason)
+        assertEquals(sms, repository.sms.value)
+        assertEquals(bannerBefore, repository.actionBanner.value)
+        assertTrue(transport.requests.isEmpty())
+        assertEquals(numericBefore, transport.numericRequests)
+    }
+
+    @Test
     fun homeShowsMobileDataAndNetworkModeFromTheRouter() = runTest {
         val repository = connectedRepository(InwiFirmwareTransport())
 

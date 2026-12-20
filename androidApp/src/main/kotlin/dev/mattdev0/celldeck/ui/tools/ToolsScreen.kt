@@ -306,7 +306,7 @@ private fun SmsPane(
             IconButton(onClick = onRefresh) {
                 Icon(Icons.Rounded.Refresh, contentDescription = "Refresh SMS")
             }
-            FilledTonalButton(onClick = { showCompose = true }, enabled = !sms.outboxFull) {
+            FilledTonalButton(onClick = { showCompose = true }, enabled = !sms.outboxFull && sms.unavailableReason == null) {
                 Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("New")
@@ -317,7 +317,7 @@ private fun SmsPane(
     if (messages.isEmpty()) {
         DeckCard {
             Text(
-                text = if (showOutbox) "Outbox is empty." else "Inbox is empty.",
+                text = sms.unavailableReason ?: if (showOutbox) "Outbox is empty." else "Inbox is empty.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

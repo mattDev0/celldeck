@@ -868,7 +868,12 @@ class CellDeckRepository(
                     session.getJson(profile, 12, subcmd = 1, extra = mapOf("page_num" to JsonPrimitive(1)))
                 }.getOrNull()
             }
-            val inboxPage = SmsCodec.parseCmd12(dInbox.await(), isOutbox = false)
+            val inbox = dInbox.await()
+            if (inbox.isUnsupported()) {
+                dOutbox.cancel()
+                return@coroutineScope SmsBoxState(unavailableReason = SMS_UNSUPPORTED).also { _sms.value = it }
+            }
+            val inboxPage = SmsCodec.parseCmd12(inbox, isOutbox = false)
             val outboxPage = dOutbox.await()?.let { SmsCodec.parseCmd12(it, isOutbox = true) }
             SmsBoxState(
                 inbox = inboxPage.messages,
@@ -1208,6 +1213,8 @@ private class WifiSaveUnverified(message: String) : Exception(message)
 private fun WifiBandConfig.sameWifiNetwork(other: WifiBandConfig): Boolean =
     ssid == other.ssid && broadcastSsid == other.broadcastSsid && authType == other.authType &&
         (authType == "0" || password == other.password)
+
+private const val SMS_UNSUPPORTED = "SMS isn't supported on this router's firmware yet."
 
 private val S200_WIFI_AUTH_TYPES = setOf("0", "2", "3", "4", "5")
 

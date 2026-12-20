@@ -163,13 +163,13 @@ private struct SmsPane: View {
                 Image(systemName: "square.and.pencil")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(store.sms.outboxFull)
+            .disabled(store.sms.outboxFull || store.sms.unavailableReason != nil)
         }
         .onAppear { store.refreshSms() }
 
         if messages.isEmpty {
             DeckCard {
-                Text(showOutbox ? "Outbox is empty." : "Inbox is empty.")
+                Text(store.sms.unavailableReason ?? (showOutbox ? "Outbox is empty." : "Inbox is empty."))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
