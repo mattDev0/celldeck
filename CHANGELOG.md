@@ -2,6 +2,26 @@
 
 Each release on GitHub uses the section for its version as its notes.
 
+## 1.4.0 — 2026-12-23
+
+**Android:** installs over 1.1.0 and later and keeps your saved routers.
+
+### Added
+- **Band lock, cell lock, SMS and the Mobile Data switch on the ZLT S200 with Inwi firmware 8.x** (Inwi Morocco). Lock 4G and 5G bands or a single cell from Signal, read, send and delete SMS from Tools, and pause mobile data from Home. Tested on a real Inwi S200 by @yyzza5.
+- On that firmware, if the router says a cell lock needs a restart, CellDeck restarts it after saving, as its own web page does.
+
+### Fixed
+- **"Use current cell" filled in values the cell lock couldn't use** when the router combines several carriers and reports them joined, like `1650+1506+200`. It now fills in the main cell.
+- A 5G band typed as `n78` in cell lock is now sent as `78`, the number the router expects.
+- When a saved cell lock has no PCI for one cell, the other cells no longer show the wrong PCI.
+
+### Known limitations
+- S200 on Inwi firmware 8.x: saving Wi-Fi settings isn't supported yet. Wi-Fi settings can still be viewed.
+- CellDeck locks one 4G and one 5G cell at a time. Applying a cell lock replaces any others saved for that network on the router's own page.
+
+### Thanks
+- @yyzza5 tested each build on their Inwi S200 and shared the web page scripts behind these features.
+
 ## 1.3.0 — 2026-12-20
 
 **Android:** installs over 1.1.0 and later and keeps your saved routers.
