@@ -91,8 +91,8 @@ object BandLockCodec {
         }
         val lteFreqs = obj.str("lte_lock_freq").splitCsv()
         val ltePcis = obj.str("lte_lock_pci").splitCsv()
-        val lteEntries = lteFreqs.indices.map { i ->
-            CellLockEntry(freq = lteFreqs[i], pci = ltePcis.getOrElse(i) { "" })
+        val lteEntries = lteFreqs.indices.mapNotNull { i ->
+            if (lteFreqs[i].isBlank()) null else CellLockEntry(freq = lteFreqs[i], pci = ltePcis.getOrElse(i) { "" })
         }
 
         val nrBands = obj.str("nr_lock_cell_band").splitCsv()
@@ -121,7 +121,63 @@ object BandLockCodec {
             currentNrPci = obj.str("PCI_5G"),
             requiresReboot = obj.str("lockPhy_isRest") == "1",
             restricted = false,
+            lteBandByCell = cellDetails(
+                lteFreqs, ltePcis, obj.str("bandValue").splitCsv(),
+                obj.str("FREQ"), obj.str("PCI"), obj.str("current_band"),
+            ),
+            nrScsByCell = cellDetails(
+                nrFreqs, nrPcis, obj.str("nr_lock_scs").splitCsv(),
+                obj.str("FREQ_5G"), obj.str("PCI_5G"), obj.str("current_scs_5g"),
+            ),
         )
+    }
+
+    /**
+     * Fields for a cell lock save. [webUiState] is set for firmware whose web UI also sends each
+     * cell's 4G band and 5G subcarrier spacing: they are filled in for cells the router reported
+     * and left empty for typed-in ones, as its page does when it doesn't ask for them.
+     */
+    fun buildCmd160Payload(
+        isNr: Boolean,
+        enabled: Boolean,
+        entries: List<CellLockEntry>,
+        webUiState: CellLockState? = null,
+    ): Map<String, JsonElement> {
+        val cells = if (enabled) entries else emptyList()
+        fun csv(value: (CellLockEntry) -> String) = JsonPrimitive(cells.joinToString(",") { value(it).trim() })
+        val prefix = if (isNr) "nr" else "lte"
+        return buildMap {
+            put("${prefix}_lock_sw", JsonPrimitive(if (enabled) "1" else "0"))
+            // InputRules accepts "n78"; the router takes the number.
+            if (isNr) put("nr_lock_cell_band", csv { it.band.trim().removePrefix("n").removePrefix("N") })
+            put("${prefix}_lock_freq", csv { it.freq })
+            put("${prefix}_lock_pci", csv { it.pci })
+            if (webUiState != null) {
+                if (isNr) {
+                    put("nr_lock_scs", csv { webUiState.nrScsByCell[cellKey(it.freq, it.pci)].orEmpty() })
+                } else {
+                    put("bandValue", csv { webUiState.lteBandByCell[cellKey(it.freq, it.pci)].orEmpty() })
+                }
+            }
+        }
+    }
+
+    private fun cellKey(freq: String, pci: String) = "${freq.trim()}/${pci.trim()}"
+
+    private fun cellDetails(
+        freqs: List<String>,
+        pcis: List<String>,
+        details: List<String>,
+        currentFreq: String,
+        currentPci: String,
+        currentDetail: String,
+    ): Map<String, String> = buildMap {
+        fun add(freq: String, pci: String, detail: String) {
+            val value = detail.trim()
+            if (freq.isNotBlank() && value.isNotEmpty() && value.all { it.isDigit() }) put(cellKey(freq, pci), value)
+        }
+        add(currentFreq, currentPci, currentDetail)
+        freqs.forEachIndexed { i, freq -> add(freq, pcis.getOrElse(i) { "" }, details.getOrElse(i) { "" }) }
     }
 
     private fun lockStatusLabel(flag: String): String = when (flag) {
@@ -130,6 +186,7 @@ object BandLockCodec {
         else -> "Unlocked"
     }
 
+    /** Keeps empty items, so the parallel frequency, PCI and band lists stay aligned. */
     private fun String.splitCsv(): List<String> =
-        if (isBlank()) emptyList() else split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (isBlank()) emptyList() else split(",").map { it.trim() }
 }

@@ -58,6 +58,8 @@ class CommandIds(
                 // Ping and traceroute: status (subcmd 2) and result file (cmd 204, subcmd 168).
                 168 to "f2007b46-fd24-41b3-bf8f-4732e087af4f",
                 204 to "2a492ffa-dabe-4027-9bab-a83c5f8ca425",
+                // Physical cell lock, saved with subcmd 0 (4G) or 1 (5G).
+                160 to "8fc99762-df1c-4f3d-880a-52d37ec11ec0",
             ),
             writes = mapOf(
                 100 to "d2aa9843-494b-4947-9621-a46ec652ecd9",
@@ -65,6 +67,7 @@ class CommandIds(
                 6 to "7a9cfe11-78bb-43aa-8041-4bcb0b839565",
                 256 to "371dce21-2ba8-48e3-befe-79337182358f",
                 168 to "f2007b46-fd24-41b3-bf8f-4732e087af4f",
+                160 to "8fc99762-df1c-4f3d-880a-52d37ec11ec0",
             ),
         )
     }

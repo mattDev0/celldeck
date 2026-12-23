@@ -1121,27 +1121,24 @@ class CellDeckRepository(
     ): Result<Unit> = userAction("Couldn't apply cell lock") {
         val profile = _activeProfile.value ?: error("no router selected")
         InputRules.cellLockError(isNr, enabled, entries)?.let { error(it) }
-        val extra = if (isNr) {
-            mapOf(
-                "nr_lock_sw" to JsonPrimitive(if (enabled) "1" else "0"),
-                "nr_lock_cell_band" to JsonPrimitive(if (enabled) entries.joinToString(",") { it.band } else ""),
-                "nr_lock_freq" to JsonPrimitive(if (enabled) entries.joinToString(",") { it.freq } else ""),
-                "nr_lock_pci" to JsonPrimitive(if (enabled) entries.joinToString(",") { it.pci } else ""),
-            )
-        } else {
-            mapOf(
-                "lte_lock_sw" to JsonPrimitive(if (enabled) "1" else "0"),
-                "lte_lock_freq" to JsonPrimitive(if (enabled) entries.joinToString(",") { it.freq } else ""),
-                "lte_lock_pci" to JsonPrimitive(if (enabled) entries.joinToString(",") { it.pci } else ""),
-            )
-        }
+        val state = _cellLock.value
+        val isFirmware8 = profile.model == RouterModel.S200_V8
         val resp = session.postJsonWithToken(
             profile = profile,
             cmd = 160,
             subcmd = if (isNr) 1 else 0,
-            extra = extra,
+            extra = BandLockCodec.buildCmd160Payload(
+                isNr, enabled, entries, webUiState = if (isFirmware8) state ?: CellLockState() else null,
+            ),
         )
         if (resp.isRejected()) error(resp.failureReason())
+        // Firmware 8 doesn't restart by itself: its web UI sends the reboot after saving.
+        if (isFirmware8 && state?.requiresReboot == true) {
+            rebootRouter().onFailure {
+                error("the lock was saved, but the router didn't restart (${it.message}). Reboot it to apply the lock")
+            }
+            return@userAction
+        }
         _actionBanner.value = if (enabled) "Cell lock applied" else "Cell lock removed"
         refreshSignal()
     }

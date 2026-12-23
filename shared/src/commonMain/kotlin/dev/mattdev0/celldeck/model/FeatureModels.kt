@@ -103,8 +103,13 @@ data class CellLockState(
     val currentNrBand: String = "",
     val currentNrFreq: String = "",
     val currentNrPci: String = "",
+    /** The router only applies a saved lock after a reboot. */
     val requiresReboot: Boolean = false,
     val restricted: Boolean = false,
+    /** 4G band of each cell the router reported (saved or current), by "EARFCN/PCI". */
+    val lteBandByCell: Map<String, String> = emptyMap(),
+    /** 5G subcarrier spacing code of each cell the router reported (saved or current), by "ARFCN/PCI". */
+    val nrScsByCell: Map<String, String> = emptyMap(),
 )
 
 data class NetworkModeOption(

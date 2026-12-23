@@ -1,10 +1,12 @@
 package dev.mattdev0.celldeck
 
 import dev.mattdev0.celldeck.crypto.Sha256
+import dev.mattdev0.celldeck.domain.BandLockCodec
 import dev.mattdev0.celldeck.domain.CellDeckRepository
 import dev.mattdev0.celldeck.domain.ConnectionStatus
 import dev.mattdev0.celldeck.domain.ProfilePersistence
 import dev.mattdev0.celldeck.domain.RouterIdentityProbe
+import dev.mattdev0.celldeck.model.CellLockEntry
 import dev.mattdev0.celldeck.model.CommandIds
 import dev.mattdev0.celldeck.model.NetworkModes
 import dev.mattdev0.celldeck.model.RouterModel
@@ -163,6 +165,128 @@ class InwiS200FirmwareTest {
     }
 
     @Test
+    fun signalShowsCellLockButNotBandLock() = runTest {
+        val repository = connectedRepository(InwiFirmwareTransport())
+
+        repository.refreshSignal()
+
+        assertTrue(repository.capabilities.value.cellLockSupported)
+        assertFalse(repository.capabilities.value.bandLockSupported)
+        val lock = assertNotNull(repository.cellLock.value)
+        assertFalse(lock.lteLockEnabled)
+        assertEquals("Unlocked", lock.lteStatus)
+        assertEquals("1300" to "120", lock.currentLteFreq to lock.currentLtePci)
+        assertEquals(CellLockEntry("78", "633984", "500"), CellLockEntry(lock.currentNrBand, lock.currentNrFreq, lock.currentNrPci))
+    }
+
+    @Test
+    fun lockingAndUnlockingA4gCellMatchesTheWebUi() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        repository.refreshSignal()
+
+        repository.saveCellLock(isNr = false, enabled = true, entries = listOf(CellLockEntry(freq = "1300", pci = "120"))).getOrThrow()
+
+        val lock = transport.cellLockSaves.single()
+        assertEquals("0", lock.str("subcmd"))
+        assertEquals("1", lock.str("lte_lock_sw"))
+        assertEquals("1300", lock.str("lte_lock_freq"))
+        assertEquals("120", lock.str("lte_lock_pci"))
+        assertEquals("3", lock.str("bandValue"))
+        assertEquals(InwiFirmwareTransport.WRITE_TOKEN, lock.str("token"))
+        assertTrue(lock.keys.none { it.startsWith("nr_") })
+        assertEquals("Locked", repository.cellLock.value?.lteStatus)
+        assertEquals("Cell lock applied", repository.actionBanner.value)
+
+        repository.saveCellLock(isNr = false, enabled = false, entries = emptyList()).getOrThrow()
+
+        val unlock = transport.cellLockSaves.last()
+        assertEquals("0", unlock.str("lte_lock_sw"))
+        for (field in listOf("lte_lock_freq", "lte_lock_pci", "bandValue")) {
+            assertEquals(JsonPrimitive(""), unlock[field], field)
+        }
+        assertEquals("Unlocked", repository.cellLock.value?.lteStatus)
+        assertTrue(transport.requests.none { it.str("cmd") == ids(6, "POST") })
+    }
+
+    @Test
+    fun lockingA5gCellSendsItsSubcarrierSpacingWhenKnown() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        repository.refreshSignal()
+
+        repository.saveCellLock(isNr = true, enabled = true, entries = listOf(CellLockEntry("n78", "633984", "500"))).getOrThrow()
+        repository.saveCellLock(isNr = true, enabled = true, entries = listOf(CellLockEntry("28", "154570", "7"))).getOrThrow()
+
+        val (current, typed) = transport.cellLockSaves
+        assertEquals("1", current.str("subcmd"))
+        assertEquals("1", current.str("nr_lock_sw"))
+        assertEquals("78", current.str("nr_lock_cell_band"))
+        assertEquals("633984", current.str("nr_lock_freq"))
+        assertEquals("500", current.str("nr_lock_pci"))
+        assertEquals("1", current.str("nr_lock_scs"))
+        assertTrue(current.keys.none { it.startsWith("lte_") })
+        assertEquals("28", typed.str("nr_lock_cell_band"))
+        assertEquals(JsonPrimitive(""), typed["nr_lock_scs"])
+    }
+
+    @Test
+    fun cellLockRebootsOnlyWhenTheRouterNeedsIt() = runTest {
+        val transport = InwiFirmwareTransport().apply { lockNeedsReboot = true }
+        val repository = connectedRepository(transport)
+        repository.refreshSignal()
+        val entry = listOf(CellLockEntry(freq = "1300", pci = "120"))
+
+        repository.saveCellLock(isNr = false, enabled = true, entries = entry).getOrThrow()
+
+        val writes = transport.requests.filter { it.str("method") == "POST" }.map { it.str("cmd") }
+        assertEquals(listOf(ids(160, "POST"), ids(6, "POST")), writes.takeLast(2))
+        assertEquals("Router is rebooting...", repository.actionBanner.value)
+
+        repository.refreshSignal()
+        transport.rejectReboot = true
+        val failed = repository.saveCellLock(isNr = false, enabled = false, entries = emptyList())
+
+        assertTrue(failed.isFailure)
+        assertEquals(
+            "Couldn't apply cell lock: the lock was saved, but the router didn't restart (BUSY). Reboot it to apply the lock",
+            repository.actionBanner.value,
+        )
+    }
+
+    @Test
+    fun rejectedCellLockIsReportedAndNeverReboots() = runTest {
+        val transport = InwiFirmwareTransport().apply { lockNeedsReboot = true; rejectCellLock = true }
+        val repository = connectedRepository(transport)
+        repository.refreshSignal()
+
+        val result = repository.saveCellLock(isNr = false, enabled = true, entries = listOf(CellLockEntry(freq = "1300", pci = "120")))
+
+        assertTrue(result.isFailure)
+        assertEquals("Couldn't apply cell lock: BUSY", repository.actionBanner.value)
+        assertTrue(transport.requests.none { it.str("cmd") == ids(6, "POST") })
+    }
+
+    @Test
+    fun cellLockListsStayAlignedWhenACellHasNoPci() {
+        val reply = """{"cmd":160,"success":true,"lte_lock_sw":"1","lte_lock_freq":"1300,2850","lte_lock_pci":",77","bandValue":"3,7"}"""
+
+        val state = BandLockCodec.parseCmd160(Json.parseToJsonElement(reply).jsonObject)
+
+        assertEquals(listOf(CellLockEntry(freq = "1300", pci = ""), CellLockEntry(freq = "2850", pci = "77")), state.lteEntries)
+        assertEquals(mapOf("1300/" to "3", "2850/77" to "7"), state.lteBandByCell)
+    }
+
+    @Test
+    fun otherRoutersKeepTheirCellLockFields() {
+        val lte = BandLockCodec.buildCmd160Payload(false, true, listOf(CellLockEntry(freq = "1300", pci = "120")))
+        val nr = BandLockCodec.buildCmd160Payload(true, true, listOf(CellLockEntry("78", "633984", "500")))
+
+        assertEquals(setOf("lte_lock_sw", "lte_lock_freq", "lte_lock_pci"), lte.keys)
+        assertEquals(setOf("nr_lock_sw", "nr_lock_cell_band", "nr_lock_freq", "nr_lock_pci"), nr.keys)
+    }
+
+    @Test
     fun wifiSettingsReadOverUuidsButSavingIsUnsupported() = runTest {
         val transport = InwiFirmwareTransport()
         val repository = connectedRepository(transport)
@@ -215,14 +339,18 @@ private class InwiFirmwareTransport : RouterHttpTransport {
     var sentCredentials = false
         private set
 
-    private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211, 256, 417, 168, 204)
+    private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211, 256, 417, 168, 204, 160)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "GET")) }
-    private val writes = listOf(100, 101, 6, 256, 168)
+    private val writes = listOf(100, 101, 6, 256, 168, 160)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "POST")) }
     val knownIds = reads.keys + writes.keys
     private var activeSid = ""
     var networkMode = "1E"
         private set
+    var lockNeedsReboot = false
+    var rejectCellLock = false
+    var rejectReboot = false
+    val cellLockSaves = mutableListOf<JsonObject>()
 
     override suspend fun post(url: String, body: String, timeoutMs: Long): HttpResponse {
         val request = Json.parseToJsonElement(body).jsonObject
@@ -256,7 +384,8 @@ private class InwiFirmwareTransport : RouterHttpTransport {
         return when (cmd) {
             233 -> ok("""{"cmd":233,"success":true,"token":"$WRITE_TOKEN"}""")
             101 -> ok("""{"cmd":101,"success":true}""")
-            6 -> if (request.str("token") == WRITE_TOKEN) ok("""{"cmd":6,"success":true}""")
+            6 -> if (rejectReboot) ok("""{"cmd":6,"success":false,"message":"BUSY"}""")
+            else if (request.str("token") == WRITE_TOKEN) ok("""{"cmd":6,"success":true}""")
             else ok("""{"cmd":6,"success":false,"message":"token error"}""")
             1000 -> ok(fixture("clients-1000"))
             1001 -> ok(fixture("system-1001"))
@@ -271,12 +400,36 @@ private class InwiFirmwareTransport : RouterHttpTransport {
             } else {
                 ok("""{"cmd":256,"success":true,"networkMode":"$networkMode","redCap":"1","mode5g":"0","nw_5g_prio_sw":"0"}""")
             }
+            160 -> if (method == "POST") {
+                if (rejectCellLock) return ok("""{"cmd":160,"success":false,"message":"BUSY"}""")
+                if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":160,"success":false,"message":"token error"}""")
+                cellLockSaves += request
+                ok("""{"cmd":160,"success":true}""")
+            } else {
+                ok(cellLockReply())
+            }
             1009 -> ok(fixture("neighbours-1004"))
             133 -> ok("""{"cmd":133,"success":true}""")
             2 -> ok(fixture("wifi-2"))
             211 -> ok(fixture("wifi-211"))
             else -> ok("""{"cmd":$cmd,"success":false,"message":"NO_AUTH"}""")
         }
+    }
+
+    /** The fields the web UI's cell lock page reads, with the last saved lock for each network. */
+    private fun cellLockReply(): String {
+        val lte = cellLockSaves.lastOrNull { "lte_lock_sw" in it }
+        val nr = cellLockSaves.lastOrNull { "nr_lock_sw" in it }
+        val fields = mapOf(
+            "lockPhy_num" to "6", "lockPhy_isRest" to if (lockNeedsReboot) "1" else "0",
+            "FREQ" to "1300", "PCI" to "120", "current_band" to "3",
+            "FREQ_5G" to "633984", "PCI_5G" to "500", "current_band_5g" to "78", "current_scs_5g" to "1",
+            "lock_4g_flag" to (lte?.str("lte_lock_sw") ?: "0"), "lock_5g_flag" to (nr?.str("nr_lock_sw") ?: "0"),
+        ) + listOf("lte_lock_sw", "lte_lock_freq", "lte_lock_pci", "bandValue").associateWith { lte?.str(it).orEmpty() } +
+            listOf("nr_lock_sw", "nr_lock_cell_band", "nr_lock_freq", "nr_lock_pci", "nr_lock_scs")
+                .associateWith { nr?.str(it).orEmpty() }
+        return JsonObject(fields.mapValues { JsonPrimitive(it.value) } + ("success" to JsonPrimitive(true)) + ("cmd" to JsonPrimitive(160)))
+            .toString()
     }
 
     private fun ok(body: String) = HttpResponse(200, body)
