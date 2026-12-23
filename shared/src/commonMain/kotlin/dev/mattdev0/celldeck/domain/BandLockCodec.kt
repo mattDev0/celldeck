@@ -114,11 +114,11 @@ object BandLockCodec {
             nrLockEnabled = obj.str("nr_lock_sw") == "1",
             nrStatus = lockStatusLabel(obj.str("lock_5g_flag")),
             nrEntries = nrEntries,
-            currentLteFreq = obj.str("FREQ"),
-            currentLtePci = obj.str("PCI"),
-            currentNrBand = obj.str("current_band_5g"),
-            currentNrFreq = obj.str("FREQ_5G"),
-            currentNrPci = obj.str("PCI_5G"),
+            currentLteFreq = obj.str("FREQ").mainCell(),
+            currentLtePci = obj.str("PCI").mainCell(),
+            currentNrBand = obj.str("current_band_5g").mainCell(),
+            currentNrFreq = obj.str("FREQ_5G").mainCell(),
+            currentNrPci = obj.str("PCI_5G").mainCell(),
             requiresReboot = obj.str("lockPhy_isRest") == "1",
             restricted = false,
             lteBandByCell = cellDetails(
@@ -168,15 +168,19 @@ object BandLockCodec {
         freqs: List<String>,
         pcis: List<String>,
         details: List<String>,
-        currentFreq: String,
-        currentPci: String,
-        currentDetail: String,
+        currentFreqs: String,
+        currentPcis: String,
+        currentDetails: String,
     ): Map<String, String> = buildMap {
         fun add(freq: String, pci: String, detail: String) {
             val value = detail.trim()
             if (freq.isNotBlank() && value.isNotEmpty() && value.all { it.isDigit() }) put(cellKey(freq, pci), value)
         }
-        add(currentFreq, currentPci, currentDetail)
+        val currentPciList = currentPcis.splitCells()
+        val currentDetailList = currentDetails.splitCells()
+        currentFreqs.splitCells().forEachIndexed { i, freq ->
+            add(freq, currentPciList.getOrElse(i) { "" }, currentDetailList.getOrElse(i) { "" })
+        }
         freqs.forEachIndexed { i, freq -> add(freq, pcis.getOrElse(i) { "" }, details.getOrElse(i) { "" }) }
     }
 
@@ -185,6 +189,11 @@ object BandLockCodec {
         "-1" -> "Lock Failed"
         else -> "Unlocked"
     }
+
+    /** With carrier aggregation the current cells come joined, main cell first: "1650+1506+200". */
+    private fun String.splitCells(): List<String> = split("+").map { it.trim() }
+
+    private fun String.mainCell(): String = splitCells().first()
 
     /** Keeps empty items, so the parallel frequency, PCI and band lists stay aligned. */
     private fun String.splitCsv(): List<String> =

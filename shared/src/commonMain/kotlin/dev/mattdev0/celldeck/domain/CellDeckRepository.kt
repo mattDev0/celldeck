@@ -887,7 +887,9 @@ class CellDeckRepository(
 
     suspend fun markSmsRead(index: Int): Result<Unit> = runCatchingCancellable {
         val profile = _activeProfile.value ?: error("no router selected")
-        val resp = session.postJsonWithToken(profile, 12, extra = mapOf("index" to JsonPrimitive(index)))
+        // Firmware 8's web UI sends the index as text, as it does for delete.
+        val value = if (profile.model == RouterModel.S200_V8) JsonPrimitive(index.toString()) else JsonPrimitive(index)
+        val resp = session.postJsonWithToken(profile, 12, extra = mapOf("index" to value))
         if (resp.isRejected()) error(resp.failureReason())
         val updated = _sms.value.inbox.map { if (it.index == index) it.copy(isRead = true) else it }
         _sms.value = _sms.value.copy(

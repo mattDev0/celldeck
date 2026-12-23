@@ -60,6 +60,10 @@ class CommandIds(
                 204 to "2a492ffa-dabe-4027-9bab-a83c5f8ca425",
                 // Physical cell lock, saved with subcmd 0 (4G) or 1 (5G).
                 160 to "8fc99762-df1c-4f3d-880a-52d37ec11ec0",
+                // Band lock, with the same fields as the numeric firmwares.
+                161 to "829f5046-ffa1-4ed2-8a4c-4a4ac530d8c5",
+                // SMS inbox (subcmd 0) and sent messages (subcmd 1).
+                12 to "ee71744e-50b4-4d2a-9c2d-0c4c7b968fc5",
             ),
             writes = mapOf(
                 100 to "d2aa9843-494b-4947-9621-a46ec652ecd9",
@@ -68,6 +72,13 @@ class CommandIds(
                 256 to "371dce21-2ba8-48e3-befe-79337182358f",
                 168 to "f2007b46-fd24-41b3-bf8f-4732e087af4f",
                 160 to "8fc99762-df1c-4f3d-880a-52d37ec11ec0",
+                161 to "829f5046-ffa1-4ed2-8a4c-4a4ac530d8c5",
+                // Mobile data switch (`dialMode`).
+                222 to "b34603f7-3f07-4469-be4b-a7d0f386203a",
+                // SMS: mark as read, send and delete.
+                12 to "ee71744e-50b4-4d2a-9c2d-0c4c7b968fc5",
+                13 to "807b5715-0d22-4ee5-a564-60fe4b823543",
+                14 to "00ed1003-91d6-4877-aa38-22b1c99eaeca",
             ),
         )
     }

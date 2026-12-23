@@ -1,5 +1,6 @@
 package dev.mattdev0.celldeck
 
+import dev.mattdev0.celldeck.crypto.Base64Codec
 import dev.mattdev0.celldeck.crypto.Sha256
 import dev.mattdev0.celldeck.domain.BandLockCodec
 import dev.mattdev0.celldeck.domain.CellDeckRepository
@@ -24,6 +25,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -100,25 +102,62 @@ class InwiS200FirmwareTest {
     }
 
     @Test
-    fun commandsWithoutAKnownUuidFailWithoutContactingTheRouter() = runTest {
+    fun mobileDataSwitchMatchesTheWebUi() = runTest {
         val transport = InwiFirmwareTransport()
         val repository = connectedRepository(transport)
-        transport.requests.clear()
-        val numericBefore = transport.numericRequests
+        repository.refreshHome()
+        assertTrue(repository.dashboard.value.mobileDataEnabled)
 
-        val data = repository.toggleMobileData(false)
+        repository.toggleMobileData(false).getOrThrow()
 
-        assertEquals(ZltProtocol.UNSUPPORTED_ON_FIRMWARE, data.exceptionOrNull()?.message)
-        assertTrue(transport.requests.none { it.str("method") == "POST" })
-        assertEquals(numericBefore, transport.numericRequests)
+        val off = transport.requests.single { it.str("cmd") == ids(222, "POST") }
+        assertEquals("0", off.str("dialMode"))
+        assertEquals(InwiFirmwareTransport.WRITE_TOKEN, off.str("token"))
+        assertFalse(repository.dashboard.value.mobileDataEnabled)
+
+        repository.toggleMobileData(true).getOrThrow()
+
+        assertEquals("1", transport.requests.last { it.str("cmd") == ids(222, "POST") }.str("dialMode"))
+        assertTrue(repository.dashboard.value.mobileDataEnabled)
+    }
+
+    @Test
+    fun smsReadsMarksSendsAndDeletesLikeTheWebUi() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+
+        val sms = repository.refreshSms().getOrThrow()
+
+        assertNull(sms.unavailableReason)
+        assertEquals(listOf(4, 3), sms.inbox.map { it.index })
+        assertEquals("Solde: 20 DH, à bientôt", sms.inbox.first().body)
+        assertEquals("Inwi", sms.inbox.first().phoneNumber)
+        assertEquals(1, sms.unreadCount)
+        assertEquals("Merci", sms.outbox.single().body)
+
+        repository.markSmsRead(4).getOrThrow()
+        assertEquals(JsonPrimitive("4"), transport.requests.last { it.str("cmd") == ids(12, "POST") && it.str("method") == "POST" }["index"])
+        assertEquals(0, repository.sms.value.unreadCount)
+
+        repository.sendSms("0600000000", "Déjà payé").getOrThrow()
+        val sent = transport.requests.single { it.str("cmd") == ids(13, "POST") }
+        assertEquals("0600000000", sent.str("phoneNo"))
+        assertEquals("Déjà payé", Base64Codec.decodeToString(sent.str("content")))
+        assertEquals(InwiFirmwareTransport.WRITE_TOKEN, sent.str("token"))
+
+        repository.deleteSms(index = 3, isOutbox = false).getOrThrow()
+        repository.deleteSms(index = null, isOutbox = true, deleteAll = true).getOrThrow()
+        val deletes = transport.requests.filter { it.str("cmd") == ids(14, "POST") }
+        assertEquals(listOf(JsonPrimitive("3"), JsonPrimitive("DELETE ALL")), deletes.map { it["index"] })
+        assertEquals(listOf("0", "1"), deletes.map { it.str("subcmd") })
+        assertEquals(listOf(4), repository.sms.value.inbox.map { it.index })
+        assertTrue(repository.sms.value.outbox.isEmpty())
     }
 
     @Test
     fun smsTabSaysUnsupportedInsteadOfAnEmptyInbox() = runTest {
-        val transport = InwiFirmwareTransport()
+        val transport = InwiFirmwareTransport().apply { smsSupported = false }
         val repository = connectedRepository(transport)
-        transport.requests.clear()
-        val numericBefore = transport.numericRequests
         val bannerBefore = repository.actionBanner.value
 
         val sms = repository.refreshSms().getOrThrow()
@@ -126,8 +165,6 @@ class InwiS200FirmwareTest {
         assertEquals("SMS isn't supported on this router's firmware yet.", sms.unavailableReason)
         assertEquals(sms, repository.sms.value)
         assertEquals(bannerBefore, repository.actionBanner.value)
-        assertTrue(transport.requests.isEmpty())
-        assertEquals(numericBefore, transport.numericRequests)
     }
 
     @Test
@@ -165,18 +202,50 @@ class InwiS200FirmwareTest {
     }
 
     @Test
-    fun signalShowsCellLockButNotBandLock() = runTest {
+    fun signalShowsBandAndCellLock() = runTest {
         val repository = connectedRepository(InwiFirmwareTransport())
 
         repository.refreshSignal()
 
         assertTrue(repository.capabilities.value.cellLockSupported)
-        assertFalse(repository.capabilities.value.bandLockSupported)
+        assertTrue(repository.capabilities.value.bandLockSupported)
+        val bands = assertNotNull(repository.bandLock.value)
+        assertEquals(listOf(1, 3, 7, 20, 28, 38), bands.supported4gBands)
+        assertEquals(listOf(1, 28, 78), bands.supported5gBands)
+        assertFalse(bands.band4gEnabled || bands.band5gEnabled)
+        assertTrue(bands.locked4gBands.isEmpty() && bands.locked5gBands.isEmpty())
         val lock = assertNotNull(repository.cellLock.value)
         assertFalse(lock.lteLockEnabled)
         assertEquals("Unlocked", lock.lteStatus)
         assertEquals("1300" to "120", lock.currentLteFreq to lock.currentLtePci)
         assertEquals(CellLockEntry("78", "633984", "500"), CellLockEntry(lock.currentNrBand, lock.currentNrFreq, lock.currentNrPci))
+    }
+
+    @Test
+    fun bandLockMatchesTheWebUi() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        repository.refreshSignal()
+        val bands = assertNotNull(repository.bandLock.value)
+
+        repository.saveBandLock(
+            bands.copy(band4gEnabled = true, locked4gBands = setOf(3, 20), band5gEnabled = true, locked5gBands = setOf(78)),
+        ).getOrThrow()
+
+        val lock = transport.bandLockSaves.single()
+        assertEquals("1", lock.str("band4gRadio"))
+        assertEquals("80004", lock.str("lock4gBand"))
+        assertEquals("1", lock.str("band5gRadio"))
+        assertEquals("20000000000000000000", lock.str("lock5gBand"))
+        val locked = assertNotNull(repository.bandLock.value)
+        assertEquals(setOf(3, 20) to setOf(78), locked.locked4gBands to locked.locked5gBands)
+        assertTrue(locked.band4gEnabled && locked.band5gEnabled)
+
+        repository.saveBandLock(locked.copy(band4gEnabled = false, band5gEnabled = false)).getOrThrow()
+
+        assertEquals("0" to "0", transport.bandLockSaves.last().let { it.str("band4gRadio") to it.str("band5gRadio") })
+        assertFalse(repository.bandLock.value!!.band4gEnabled || repository.bandLock.value!!.band5gEnabled)
+        assertTrue(transport.requests.none { it.str("cmd") == ids(6, "POST") })
     }
 
     @Test
@@ -278,6 +347,40 @@ class InwiS200FirmwareTest {
     }
 
     @Test
+    fun currentCellIsTheMainOneWhenCarriersAreAggregated() = runTest {
+        val transport = InwiFirmwareTransport().apply { aggregated = true }
+        val repository = connectedRepository(transport)
+        repository.refreshSignal()
+
+        val lock = assertNotNull(repository.cellLock.value)
+        val lte = CellLockEntry(freq = lock.currentLteFreq, pci = lock.currentLtePci)
+        val nr = CellLockEntry(lock.currentNrBand, lock.currentNrFreq, lock.currentNrPci)
+        assertEquals(CellLockEntry(freq = "1650", pci = "321"), lte)
+        assertEquals(CellLockEntry("78", "649920", "45"), nr)
+
+        repository.saveCellLock(isNr = false, enabled = true, entries = listOf(lte)).getOrThrow()
+        repository.saveCellLock(isNr = true, enabled = true, entries = listOf(nr)).getOrThrow()
+
+        val (lteSave, nrSave) = transport.cellLockSaves
+        assertEquals("1650", lteSave.str("lte_lock_freq"))
+        assertEquals("3", lteSave.str("bandValue"))
+        assertEquals("649920", nrSave.str("nr_lock_freq"))
+        assertEquals(JsonPrimitive(""), nrSave["nr_lock_scs"])
+        assertTrue(transport.requests.none { it.str("cmd") == ids(6, "POST") })
+    }
+
+    @Test
+    fun everyAggregatedCellKeepsItsOwnBandAndSpacing() {
+        val reply = """{"cmd":160,"success":true,"FREQ":"1650+1506+200","PCI":"321+321+321","current_band":"3+3+1",""" +
+            """"FREQ_5G":"649920+156510","PCI_5G":"45+17","current_scs_5g":"1+0"}"""
+
+        val state = BandLockCodec.parseCmd160(Json.parseToJsonElement(reply).jsonObject)
+
+        assertEquals(mapOf("1650/321" to "3", "1506/321" to "3", "200/321" to "1"), state.lteBandByCell)
+        assertEquals(mapOf("649920/45" to "1", "156510/17" to "0"), state.nrScsByCell)
+    }
+
+    @Test
     fun otherRoutersKeepTheirCellLockFields() {
         val lte = BandLockCodec.buildCmd160Payload(false, true, listOf(CellLockEntry(freq = "1300", pci = "120")))
         val nr = BandLockCodec.buildCmd160Payload(true, true, listOf(CellLockEntry("78", "633984", "500")))
@@ -339,18 +442,26 @@ private class InwiFirmwareTransport : RouterHttpTransport {
     var sentCredentials = false
         private set
 
-    private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211, 256, 417, 168, 204, 160)
+    private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211, 256, 417, 168, 204, 160, 161, 12)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "GET")) }
-    private val writes = listOf(100, 101, 6, 256, 168, 160)
+    private val writes = listOf(100, 101, 6, 256, 168, 160, 161, 222, 12, 13, 14)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "POST")) }
     val knownIds = reads.keys + writes.keys
     private var activeSid = ""
     var networkMode = "1E"
         private set
+    private var dialMode = "1"
+    var smsSupported = true
+    private val inbox = mutableMapOf(4 to "4 0 Inwi 2026-12-22 18:05:10 Solde: 20 DH, à bientôt", 3 to "3 1 0611111111 2026-12-21 09:00:00 Salut")
+    private val outbox = mutableMapOf(1 to "1 1 0611111111 2026-12-21 09:02:00 Merci")
     var lockNeedsReboot = false
+
+    /** Answers in the format a real router (firmware 8.1.23) uses with carrier aggregation. */
+    var aggregated = false
     var rejectCellLock = false
     var rejectReboot = false
     val cellLockSaves = mutableListOf<JsonObject>()
+    val bandLockSaves = mutableListOf<JsonObject>()
 
     override suspend fun post(url: String, body: String, timeoutMs: Long): HttpResponse {
         val request = Json.parseToJsonElement(body).jsonObject
@@ -391,7 +502,27 @@ private class InwiFirmwareTransport : RouterHttpTransport {
             1001 -> ok(fixture("system-1001"))
             1002 -> ok(fixture("signal-1002-nsa"))
             1003 -> ok(fixture("wifi-1003"))
-            1005 -> ok(fixture("status-1005").replaceFirst("{", """{"dialMode":"1","""))
+            1005 -> ok(fixture("status-1005").replaceFirst("{", """{"dialMode":"$dialMode","""))
+            222 -> {
+                if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":222,"success":false,"message":"token error"}""")
+                dialMode = request.str("dialMode")
+                ok("""{"cmd":222,"success":true}""")
+            }
+            12 -> when {
+                !smsSupported -> ok("""{"cmd":12,"success":false,"message":"Parameters of the CMD can't identify"}""")
+                method == "POST" -> ok("""{"cmd":12,"success":true,"message":"0"}""")
+                else -> {
+                    val box = if (request.str("subcmd") == "1") outbox else inbox
+                    val list = box.values.joinToString(",") { Base64Codec.encode(it) }
+                    ok("""{"cmd":12,"success":true,"sms_total":"${box.size}","sms_list":"$list","receive_full":"0","send_full":"0"}""")
+                }
+            }
+            13 -> ok("""{"cmd":13,"success":true,"message":"0"}""")
+            14 -> {
+                val box = if (request.str("subcmd") == "1") outbox else inbox
+                if (request.str("index") == "DELETE ALL") box.clear() else box.remove(request.str("index").toInt())
+                ok("""{"cmd":14,"success":true,"message":"0"}""")
+            }
             417 -> ok("""{"cmd":417,"success":true,"wifiStatus":"1"}""")
             256 -> if (method == "POST") {
                 if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":256,"success":false,"message":"token error"}""")
@@ -408,6 +539,13 @@ private class InwiFirmwareTransport : RouterHttpTransport {
             } else {
                 ok(cellLockReply())
             }
+            161 -> if (method == "POST") {
+                if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":161,"success":false,"message":"token error"}""")
+                bandLockSaves += request
+                ok("""{"cmd":161,"success":true}""")
+            } else {
+                ok(bandLockReply())
+            }
             1009 -> ok(fixture("neighbours-1004"))
             133 -> ok("""{"cmd":133,"success":true}""")
             2 -> ok(fixture("wifi-2"))
@@ -416,14 +554,30 @@ private class InwiFirmwareTransport : RouterHttpTransport {
         }
     }
 
+    /** A real router's reply (firmware 8.1.23), with the last saved lock. */
+    private fun bandLockReply(): String {
+        val saved = bandLockSaves.lastOrNull()
+        return """{"success":true,"cmd":161,"all_band_5g":"20000000000008000001","lock_band_5g":"20000000000008000001",""" +
+            """"all_band_4g":"2008080045","lock_band_4g":"20080800C5","all_band_3g":"81","lock_band_3g":"81","all_band_2g":"",""" +
+            """"band_5g_switch":"${saved?.str("band5gRadio") ?: "0"}","band_5g_mask":"${saved?.str("lock5gBand") ?: "0"}",""" +
+            """"band_4g_switch":"${saved?.str("band4gRadio") ?: "0"}","band_4g_mask":"${saved?.str("lock4gBand") ?: "0"}",""" +
+            """"band_3g_switch":"0","band_3g_mask":"0"}"""
+    }
+
     /** The fields the web UI's cell lock page reads, with the last saved lock for each network. */
     private fun cellLockReply(): String {
         val lte = cellLockSaves.lastOrNull { "lte_lock_sw" in it }
         val nr = cellLockSaves.lastOrNull { "nr_lock_sw" in it }
         val fields = mapOf(
-            "lockPhy_num" to "6", "lockPhy_isRest" to if (lockNeedsReboot) "1" else "0",
-            "FREQ" to "1300", "PCI" to "120", "current_band" to "3",
-            "FREQ_5G" to "633984", "PCI_5G" to "500", "current_band_5g" to "78", "current_scs_5g" to "1",
+            "lockPhy_num" to if (aggregated) "" else "6",
+            "lockPhy_isRest" to if (lockNeedsReboot) "1" else if (aggregated) "" else "0",
+            "FREQ" to if (aggregated) "1650+1506+200" else "1300",
+            "PCI" to if (aggregated) "321+321+321" else "120",
+            "current_band" to if (aggregated) "3+3+1" else "3",
+            "FREQ_5G" to if (aggregated) "649920+156510" else "633984",
+            "PCI_5G" to if (aggregated) "45+17" else "500",
+            "current_band_5g" to if (aggregated) "78+28" else "78",
+            "current_scs_5g" to if (aggregated) "" else "1",
             "lock_4g_flag" to (lte?.str("lte_lock_sw") ?: "0"), "lock_5g_flag" to (nr?.str("nr_lock_sw") ?: "0"),
         ) + listOf("lte_lock_sw", "lte_lock_freq", "lte_lock_pci", "bandValue").associateWith { lte?.str(it).orEmpty() } +
             listOf("nr_lock_sw", "nr_lock_cell_band", "nr_lock_freq", "nr_lock_pci", "nr_lock_scs")
