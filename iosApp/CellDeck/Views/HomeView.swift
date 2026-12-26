@@ -604,9 +604,17 @@ private struct WifiBandEditor: View {
     var body: some View {
         VStack(spacing: 14) {
             DeckCard {
-                Toggle("\(bandLabel) network", isOn: $radioOn)
-                    .font(.headline)
-                    .disabled(!canSwitchRadio)
+                Toggle(isOn: $radioOn) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(bandLabel) network").font(.headline)
+                        if !canSwitchRadio {
+                            Text("Locked while both bands share one network.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(!canSwitchRadio)
 
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("Network name", text: $ssid)

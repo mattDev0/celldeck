@@ -2,6 +2,20 @@
 
 Each release on GitHub uses the section for its version as its notes.
 
+## 1.5.0 — 2026-12-26
+
+**Android:** installs over 1.1.0 and later and keeps your saved routers.
+
+### Added
+- **Wi-Fi settings can be saved on the ZLT S200 with Inwi firmware 8.x** (Inwi Morocco): turn 2.4 GHz or 5 GHz on or off, rename each network, change its password or hide it. CellDeck reads the settings back after saving to confirm that the router kept them. Separating the bands and turning off 2.4 GHz were tested on a real Inwi S200 by @yyzza5.
+- On that firmware, **Same network for both bands** joins or separates 2.4 GHz and 5 GHz. While they share one network, the router doesn't turn off just one of them, so turn this off and save first if you want 5 GHz only.
+
+### Fixed
+- **The Wi-Fi sheet could load forever.** When the router's Wi-Fi settings can't be read, it now shows the reason, on every router.
+
+### Thanks
+- @yyzza5 tested Wi-Fi control on their Inwi S200.
+
 ## 1.4.0 — 2026-12-23
 
 **Android:** installs over 1.1.0 and later and keeps your saved routers.

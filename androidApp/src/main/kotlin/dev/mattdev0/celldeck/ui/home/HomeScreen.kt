@@ -955,10 +955,19 @@ private fun WifiBandEditor(
     DeckCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("$bandLabel network", style = MaterialTheme.typography.titleMedium)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("$bandLabel network", style = MaterialTheme.typography.titleMedium)
+                if (!canSwitchRadio) {
+                    Text(
+                        "Locked while both bands share one network.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Switch(checked = radioOn, onCheckedChange = { radioOn = it }, enabled = !busy && canSwitchRadio)
         }
         OutlinedTextField(

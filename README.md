@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.4.0)</strong></a>
+  <a href="https://github.com/mattDev0/celldeck/releases/latest"><strong>Latest Release (v1.5.0)</strong></a>
 </p>
 
 ## Screenshots
@@ -41,15 +41,15 @@ Auto-detects ZLT CGI routers on the local gateway (`192.168.0.1` or current Wi-F
 - **ZLT X17U + W154R PLUS** (MTN 5G ODU)
 - **ZLT X17M / W304VA PRO** (Airtel 5G Router)
 - **ZLT S200 / Darbox 5G S200** (Orange Morocco 5G router)
-- **ZLT S200 on Inwi firmware 8.x** (Inwi Morocco): everything except saving Wi-Fi settings, which isn't supported yet.
+- **ZLT S200 on Inwi firmware 8.x** (Inwi Morocco)
 - **ZLT X20** and compatible ZLT CGI routers
 
 ## Download & Install
 
 Grab the binaries from the [latest release](https://github.com/mattDev0/celldeck/releases/latest):
 
-- **Android (`CellDeck-1.4.0.apk`):** Requires Android 8.0+ (API 26+). Updates 1.1.0 and later in place. If v1.0.x is installed, uninstall it first: 1.1.0 was the first build signed with the permanent release key.
-- **iOS (`CellDeck-1.4.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
+- **Android (`CellDeck-1.5.0.apk`):** Requires Android 8.0+ (API 26+). Updates 1.1.0 and later in place. If v1.0.x is installed, uninstall it first: 1.1.0 was the first build signed with the permanent release key.
+- **iOS (`CellDeck-1.5.0.ipa`):** Requires iOS 17.0+. Unsigned Release IPA — sideload with AltStore, SideStore, Sideloadly, or TrollStore.
 
 ## Project Structure & Build
 
