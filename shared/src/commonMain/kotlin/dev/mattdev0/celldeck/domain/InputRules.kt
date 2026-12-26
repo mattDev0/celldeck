@@ -23,6 +23,9 @@ internal inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
 object InputRules {
 
     private const val AUTH_OPEN = "0"
+    private const val AUTH_ENHANCED_OPEN = "7"
+
+    fun usesWifiPassword(authType: String): Boolean = authType != AUTH_OPEN && authType != AUTH_ENHANCED_OPEN
 
     fun ssidError(ssid: String): String? {
         val bytes = ssid.trim().encodeToByteArray().size
@@ -34,7 +37,7 @@ object InputRules {
     }
 
     fun wifiPasswordError(authType: String, password: String): String? {
-        if (authType == AUTH_OPEN) return null
+        if (!usesWifiPassword(authType)) return null
         val isHexKey = password.length == 64 && password.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
         if (isHexKey) return null
         return when {

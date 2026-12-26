@@ -58,7 +58,7 @@ enum class RouterModel(
 
     /**
      * ZLT S200 on Inwi firmware 8.x: the Orange S200's commands, named by UUID. Its loop info (1005)
-     * carries `dialMode`. Wi-Fi writes are not supported yet.
+     * carries `dialMode`, and Wi-Fi is read and saved as its web UI does (`Firmware8Wifi`).
      */
     S200_V8(
         displayName = "ZLT S200 (firmware 8)",

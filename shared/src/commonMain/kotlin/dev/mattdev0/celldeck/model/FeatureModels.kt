@@ -28,12 +28,28 @@ data class WifiBandConfig(
     val wifiSames: String,
     val wifiWmm: String,
     val channel: String = "",
-)
+) {
+    /** Both bands use one network name and password ("1", or "2" for multi-link). */
+    val sharesNetwork: Boolean get() = wifiSames == "1" || wifiSames == "2"
+}
 
 data class WifiState(
     val band24: WifiBandConfig? = null,
     val band5: WifiBandConfig? = null,
-)
+    /** Why the last read failed, until one succeeds. */
+    val loadError: String? = null,
+    /** The band holding the shared network's settings, on routers where the app can turn sharing on or off. */
+    val sharingOwnerIs5GHz: Boolean? = null,
+) {
+    /** Sharing can be turned off from either band, but turned on only from the one whose network is kept. */
+    fun canChangeSharing(band: WifiBandConfig): Boolean =
+        sharingOwnerIs5GHz != null && (band.sharesNetwork || band.is5GHz == sharingOwnerIs5GHz)
+
+    /** Those routers don't switch one band on or off while both share a network. */
+    fun canSwitchRadio(band: WifiBandConfig): Boolean = sharingOwnerIs5GHz == null || !band.sharesNetwork
+
+    val bothBandsOn: Boolean get() = band24?.enabled == true && band5?.enabled == true
+}
 
 data class SmsMessage(
     val index: Int,

@@ -34,10 +34,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -606,13 +608,20 @@ class CellDeckRepository(
     suspend fun refreshWifi(): Result<WifiState> = userAction("Couldn't load Wi-Fi settings") {
         val profile = _activeProfile.value ?: error("no router selected")
         wifiMutex.withLock {
-            val state = if (profile.model.commands.wifiConfigStatus != null) {
-                readS200Wifi(profile).state
-            } else {
-                readLegacyWifi(profile)
-            }
-            checkWifiProfile(profile)
-            state.also { _wifi.value = it }
+            _wifi.update { it.copy(loadError = null) }
+            runCatchingCancellable {
+                val state = when {
+                    profile.model == RouterModel.S200_V8 -> readFirmware8Wifi(profile).state
+                    profile.model.commands.wifiConfigStatus != null -> readS200Wifi(profile).state
+                    else -> readLegacyWifi(profile)
+                }
+                checkWifiProfile(profile)
+                state.also { _wifi.value = it }
+            }.onFailure { failure ->
+                if (_activeProfile.value == profile) {
+                    _wifi.update { it.copy(loadError = failure.message ?: "Couldn't load Wi-Fi settings") }
+                }
+            }.getOrThrow()
         }
     }
 
@@ -628,7 +637,9 @@ class CellDeckRepository(
         val profile = _activeProfile.value ?: error("no router selected")
         wifiMutex.withLock {
             checkWifiProfile(profile)
-            if (profile.model.commands.wifiConfigStatus != null) {
+            if (profile.model == RouterModel.S200_V8) {
+                saveFirmware8Wifi(profile, config)
+            } else if (profile.model.commands.wifiConfigStatus != null) {
                 saveS200Wifi(profile, config)
             } else {
                 validateWifi(config)
@@ -660,9 +671,14 @@ class CellDeckRepository(
             ?.let { error(it) }
     }
 
-    private suspend fun readWifiCommand(profile: RouterProfile, cmd: Int, subcmd: Int? = null): JsonObject {
+    private suspend fun readWifiCommand(
+        profile: RouterProfile,
+        cmd: Int,
+        subcmd: Int? = null,
+        extra: Map<String, JsonElement> = emptyMap(),
+    ): JsonObject {
         val response = runCatchingCancellable {
-            session.getJson(profile, cmd, subcmd, timeoutMs = 3_000L)
+            session.getJson(profile, cmd, subcmd, extra, timeoutMs = 3_000L)
         }.getOrElse {
             if (it is RouterAuthException || it is RouterNetworkException) throw it
             throw RouterNetworkException("Couldn't reach the router to read Wi-Fi settings", it)
@@ -681,6 +697,40 @@ class CellDeckRepository(
         S200WifiSnapshot(config.await(), low.await(), high.await())
     }
 
+    private suspend fun readFirmware8Wifi(profile: RouterProfile): Firmware8Wifi = coroutineScope {
+        checkWifiProfile(profile)
+        val configCmd = checkNotNull(profile.model.commands.wifiConfigStatus)
+        val config = async { readWifiCommand(profile, configCmd) }
+        val low = async { readWifiCommand(profile, 2, 0, Firmware8Wifi.READ_FIELDS) }
+        val high = async { readWifiCommand(profile, 211, 0, Firmware8Wifi.READ_FIELDS) }
+        Firmware8Wifi(config.await(), low.await(), high.await())
+    }
+
+    private suspend fun saveFirmware8Wifi(profile: RouterProfile, draft: WifiBandConfig) {
+        val before = readFirmware8Wifi(profile)
+        checkWifiProfile(profile)
+        val current = before.band(draft.is5GHz)
+        val original = (if (draft.is5GHz) _wifi.value.band5 else _wifi.value.band24) ?: current
+        _wifi.value = before.state
+        val requested = current.withEdits(original, draft)
+            .copy(wifiSames = if (draft.wifiSames != original.wifiSames) draft.wifiSames else current.wifiSames)
+        if (requested == current) {
+            _actionBanner.value = "Wi-Fi settings confirmed"
+            return
+        }
+        validateWifi(requested)
+
+        val target = before.targetFor(current, requested)
+        val sharingChanged = current.sharesNetwork != requested.sharesNetwork
+        val otherEnabled = before.band(!target.is5GHz).enabled
+        writeAndVerifyWifi(profile, target, before.payload(target), ::readFirmware8Wifi) {
+            val saved = it.band(target.is5GHz)
+            saved.enabled == target.enabled && saved.sharesNetwork == target.sharesNetwork && saved.sameWifiNetwork(target) &&
+                (sharingChanged || it.band(!target.is5GHz).enabled == otherEnabled)
+        }
+        _actionBanner.value = "Wi-Fi settings confirmed"
+    }
+
     private suspend fun saveS200Wifi(profile: RouterProfile, draft: WifiBandConfig) {
         val before = readS200Wifi(profile)
         checkWifiProfile(profile)
@@ -689,13 +739,7 @@ class CellDeckRepository(
         _wifi.value = before.state
         if (draft.wifiSames != current.wifiSames) error("Wi-Fi sharing changed. Review the current settings and try again")
 
-        val requested = current.copy(
-            enabled = if (draft.enabled != original.enabled) draft.enabled else current.enabled,
-            ssid = if (draft.ssid != original.ssid) draft.ssid else current.ssid,
-            password = if (draft.password != original.password) draft.password else current.password,
-            broadcastSsid = if (draft.broadcastSsid != original.broadcastSsid) draft.broadcastSsid else current.broadcastSsid,
-            authType = if (draft.authType != original.authType) draft.authType else current.authType,
-        )
+        val requested = current.withEdits(original, draft)
         if (requested.authType == "0" && requested.password != current.password) {
             error("A password can only be changed for a secured Wi-Fi network")
         }
@@ -750,7 +794,18 @@ class CellDeckRepository(
         target: WifiBandConfig,
         includeWifiSames: Boolean,
         matches: (S200WifiSnapshot) -> Boolean,
-    ): S200WifiSnapshot {
+    ): S200WifiSnapshot = writeAndVerifyWifi(
+        profile, target, ZltProtocol.buildWifiSaveExtra(target, includeWifiSames, includeWifiWmm = false),
+        ::readS200Wifi, matches,
+    )
+
+    private suspend fun <S : WifiSnapshot> writeAndVerifyWifi(
+        profile: RouterProfile,
+        target: WifiBandConfig,
+        payload: Map<String, JsonElement>,
+        read: suspend (RouterProfile) -> S,
+        matches: (S) -> Boolean,
+    ): S {
         if (!wifiReady(profile)) {
             error("Wi-Fi is restarting. Try again once it reconnects")
         }
@@ -758,8 +813,7 @@ class CellDeckRepository(
         // The radio can disconnect before acknowledging the write. Retry only the reads.
         val response = runCatchingCancellable {
             session.postJsonWithToken(
-                profile, wifiCommand(target.is5GHz), subcmd = 0, timeoutMs = 6_000L,
-                extra = ZltProtocol.buildWifiSaveExtra(target, includeWifiSames, includeWifiWmm = false),
+                profile, wifiCommand(target.is5GHz), subcmd = 0, timeoutMs = 6_000L, extra = payload,
             )
         }
         (response.exceptionOrNull() as? RouterAuthException)?.let { throw it }
@@ -778,7 +832,7 @@ class CellDeckRepository(
                 checkWifiProfile(profile)
                 lastReadAvailable = false
                 val snapshot = try {
-                    if (wifiReady(profile)) readS200Wifi(profile) else null
+                    if (wifiReady(profile)) read(profile) else null
                 } catch (_: RouterNetworkException) {
                     null
                 }
@@ -1150,13 +1204,11 @@ private class S200WifiSnapshot(
     private val status: JsonObject,
     private val low: JsonObject,
     private val high: JsonObject,
-) {
+) : WifiSnapshot {
     val shared = status.wifiFlag("wifiSames")
     // Orange exposes the shared editor on 2.4 GHz when this flag is 1.
     val ownerIs5GHz = status.wifiText("wlan5g_preferred") != "1"
-    val state = WifiState(band24 = effectiveBand(false), band5 = effectiveBand(true))
-
-    fun band(is5GHz: Boolean): WifiBandConfig = checkNotNull(if (is5GHz) state.band5 else state.band24)
+    override val state = WifiState(band24 = effectiveBand(false), band5 = effectiveBand(true))
 
     private fun effectiveBand(is5GHz: Boolean): WifiBandConfig {
         val networkIs5GHz = if (shared) ownerIs5GHz else is5GHz
@@ -1209,9 +1261,14 @@ private class S200WifiSnapshot(
 
 private class WifiSaveUnverified(message: String) : Exception(message)
 
-private fun WifiBandConfig.sameWifiNetwork(other: WifiBandConfig): Boolean =
-    ssid == other.ssid && broadcastSsid == other.broadcastSsid && authType == other.authType &&
-        (authType == "0" || password == other.password)
+/** Applies what the user changed since [original] was shown, keeping newer values from the router. */
+private fun WifiBandConfig.withEdits(original: WifiBandConfig, draft: WifiBandConfig): WifiBandConfig = copy(
+    enabled = if (draft.enabled != original.enabled) draft.enabled else enabled,
+    ssid = if (draft.ssid != original.ssid) draft.ssid else ssid,
+    password = if (draft.password != original.password) draft.password else password,
+    broadcastSsid = if (draft.broadcastSsid != original.broadcastSsid) draft.broadcastSsid else broadcastSsid,
+    authType = if (draft.authType != original.authType) draft.authType else authType,
+)
 
 private const val SMS_UNSUPPORTED = "SMS isn't supported on this router's firmware yet."
 

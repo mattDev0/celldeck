@@ -390,18 +390,174 @@ class InwiS200FirmwareTest {
     }
 
     @Test
-    fun wifiSettingsReadOverUuidsButSavingIsUnsupported() = runTest {
+    fun wifiIsReadFromEachBandWithTheEncodedPassword() = runTest {
         val transport = InwiFirmwareTransport()
         val repository = connectedRepository(transport)
-
-        val wifi = repository.refreshWifi().getOrThrow()
-        val band24 = assertNotNull(wifi.band24)
         transport.requests.clear()
 
-        val save = repository.saveWifiConfig(band24.copy(ssid = "Renamed"))
+        val wifi = repository.refreshWifi().getOrThrow()
 
-        assertTrue(save.isFailure)
-        assertTrue(transport.requests.none { it.str("method") == "POST" })
+        val reads = transport.requests.filter { it.str("cmd") in setOf(ids(2, "GET"), ids(211, "GET")) }
+        assertEquals(2, reads.size)
+        assertTrue(reads.all { it.str("base64_key") == "1" && it.str("subcmd") == "0" })
+        assertEquals("Home 2.4", wifi.band24?.ssid)
+        assertEquals("low-password", wifi.band24?.password)
+        assertEquals("Home 5", wifi.band5?.ssid)
+        assertEquals("high-password", wifi.band5?.password)
+        assertEquals(listOf(true, true), listOf(wifi.band24?.enabled, wifi.band5?.enabled))
+        assertNull(wifi.loadError)
+    }
+
+    @Test
+    fun turningOffTwoPointFourGhzSendsWhatTheWebUiSendsAndKeepsFiveGhz() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        val low = assertNotNull(repository.refreshWifi().getOrThrow().band24)
+
+        repository.saveWifiConfig(low.copy(enabled = false)).getOrThrow()
+
+        val save = transport.wifiSaves.single()
+        assertEquals(ids(2, "POST"), save.str("cmd"))
+        assertEquals(InwiFirmwareTransport.WRITE_TOKEN, save.str("token"))
+        assertEquals(
+            mapOf(
+                "subcmd" to "0", "wifiOpen" to "0", "wifiIsolate" to "0", "broadcast" to "1",
+                "ssid" to Base64Codec.encode("Home 2.4"), "key" to Base64Codec.encode("low-password"),
+                "authenticationType" to "5", "base64_key" to "1",
+            ),
+            save.filterKeys { it !in setOf("cmd", "method", "sessionId", "token") }.mapValues { save.str(it.key) },
+        )
+        assertEquals(false, repository.wifi.value.band24?.enabled)
+        assertEquals(true, repository.wifi.value.band5?.enabled)
+    }
+
+    @Test
+    fun renamingFiveGhzEncodesTheNameAndPassword() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        val high = assertNotNull(repository.refreshWifi().getOrThrow().band5)
+
+        repository.saveWifiConfig(high.copy(ssid = "Salon 5G", password = "New-pass#2026")).getOrThrow()
+
+        val save = transport.wifiSaves.single()
+        assertEquals(ids(211, "POST"), save.str("cmd"))
+        assertEquals("Salon 5G", Base64Codec.decodeToString(save.str("ssid")))
+        assertEquals("New-pass#2026", Base64Codec.decodeToString(save.str("key")))
+        assertEquals("0", save.str("wifiSames"), "The 5 GHz page holds the sharing switch on this router")
+        assertFalse("wifiIsolate" in save)
+        assertEquals("New-pass#2026", repository.wifi.value.band5?.password)
+        assertEquals("Home 2.4", repository.wifi.value.band24?.ssid)
+    }
+
+    @Test
+    fun aSharedNetworkMustBeSeparatedBeforeOneBandIsTurnedOff() = runTest {
+        for (ownerIs5GHz in listOf(true, false)) {
+            val transport = InwiFirmwareTransport().apply { ownerIs5GHz(ownerIs5GHz); shared = true }
+            val repository = connectedRepository(transport)
+            val wifi = repository.refreshWifi().getOrThrow()
+            val low = assertNotNull(wifi.band24)
+            val ownerName = if (ownerIs5GHz) "Home 5" else "Home 2.4"
+            assertEquals(listOf(ownerName, ownerName), listOf(low.ssid, wifi.band5?.ssid))
+            assertTrue(wifi.canChangeSharing(low))
+            assertFalse(wifi.canSwitchRadio(low))
+
+            val refused = repository.saveWifiConfig(low.copy(enabled = false))
+            assertEquals("Both bands share one network. Separate them first, then turn a band on or off", refused.exceptionOrNull()?.message)
+            assertTrue(transport.wifiSaves.isEmpty())
+
+            // The switch is offered on both tabs, but only the owner band's page accepts it.
+            repository.saveWifiConfig(low.copy(wifiSames = "0")).getOrThrow()
+            val separate = transport.wifiSaves.single()
+            assertEquals(ids(if (ownerIs5GHz) 211 else 2, "POST"), separate.str("cmd"))
+            assertEquals(listOf("0", "1"), listOf(separate.str("wifiSames"), separate.str("wifiOpen")))
+            assertEquals(ownerName, Base64Codec.decodeToString(separate.str("ssid")))
+
+            val separated = assertNotNull(repository.wifi.value.band24)
+            assertEquals("Home 2.4", separated.ssid)
+            assertTrue(repository.wifi.value.canSwitchRadio(separated))
+            repository.saveWifiConfig(separated.copy(enabled = false)).getOrThrow()
+            assertEquals(listOf(false, true), listOf(repository.wifi.value.band24?.enabled, repository.wifi.value.band5?.enabled))
+        }
+    }
+
+    @Test
+    fun aSharedNetworkIsRenamedOnTheBandThatHoldsIt() = runTest {
+        val transport = InwiFirmwareTransport().apply { ownerIs5GHz(false); shared = true }
+        val repository = connectedRepository(transport)
+        val high = assertNotNull(repository.refreshWifi().getOrThrow().band5)
+
+        repository.saveWifiConfig(high.copy(ssid = "Everywhere")).getOrThrow()
+
+        val save = transport.wifiSaves.single()
+        assertEquals(ids(2, "POST"), save.str("cmd"))
+        assertEquals("1", save.str("wifiSames"))
+        assertEquals(listOf("Everywhere", "Everywhere"), repository.wifi.value.let { listOf(it.band24?.ssid, it.band5?.ssid) })
+    }
+
+    @Test
+    fun sharingIsTurnedOnFromTheBandWhoseNetworkIsKept() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        val wifi = repository.refreshWifi().getOrThrow()
+        val low = assertNotNull(wifi.band24)
+        val high = assertNotNull(wifi.band5)
+        assertFalse(wifi.canChangeSharing(low))
+        assertTrue(wifi.canChangeSharing(high))
+
+        assertTrue(repository.saveWifiConfig(low.copy(wifiSames = "1")).isFailure)
+        assertTrue(transport.wifiSaves.isEmpty())
+        repository.saveWifiConfig(high.copy(wifiSames = "1")).getOrThrow()
+
+        assertEquals("1", transport.wifiSaves.single().str("wifiSames"))
+        assertEquals("Home 5", repository.wifi.value.band24?.ssid)
+    }
+
+    @Test
+    fun wifiChangesTheWebUiRefusesAreNotSent() = runTest {
+        val transport = InwiFirmwareTransport()
+        val repository = connectedRepository(transport)
+        val low = assertNotNull(repository.refreshWifi().getOrThrow().band24)
+
+        fun reason(result: Result<Unit>) = result.exceptionOrNull()?.message
+        assertEquals("The router doesn't allow these in a password: $ \"", reason(repository.saveWifiConfig(low.copy(password = "pa$$\"word1"))))
+        assertEquals("The router doesn't allow spaces in the password", reason(repository.saveWifiConfig(low.copy(password = "two words 1"))))
+        assertEquals("The router doesn't allow these in a network name: é &", reason(repository.saveWifiConfig(low.copy(ssid = "Café & co"))))
+        transport.missingWifiField = "broadcast"
+        assertEquals("The router did not report broadcast", reason(repository.saveWifiConfig(low.copy(ssid = "Renamed"))))
+        transport.missingWifiField = "key"
+        assertTrue(repository.saveWifiConfig(low.copy(ssid = "Renamed")).isFailure, "A blank password must never be saved")
+        transport.missingWifiField = null
+        transport.clientMode = true
+        assertTrue(repository.saveWifiConfig(low.copy(ssid = "Renamed")).isFailure)
+
+        assertTrue(transport.wifiSaves.isEmpty())
+    }
+
+    @Test
+    fun aWifiSaveTheRouterIgnoresIsReportedAsFailed() = runTest {
+        val transport = InwiFirmwareTransport().apply { ignoreWifiSaves = true }
+        val repository = connectedRepository(transport)
+        val low = assertNotNull(repository.refreshWifi().getOrThrow().band24)
+
+        val result = repository.saveWifiConfig(low.copy(enabled = false))
+
+        assertEquals("The router did not apply the Wi-Fi changes", result.exceptionOrNull()?.message)
+        assertEquals(1, transport.wifiSaves.size)
+    }
+
+    @Test
+    fun aFailedWifiReadKeepsItsReasonUntilOneSucceeds() = runTest {
+        val transport = InwiFirmwareTransport().apply { wifiReadError = "BUSY" }
+        val repository = connectedRepository(transport)
+
+        assertTrue(repository.refreshWifi().isFailure)
+        assertEquals("BUSY", repository.wifi.value.loadError)
+        assertNull(repository.wifi.value.band24)
+
+        transport.wifiReadError = null
+        repository.refreshWifi().getOrThrow()
+        assertNull(repository.wifi.value.loadError)
+        assertNotNull(repository.wifi.value.band24)
     }
 
     private suspend fun kotlinx.coroutines.test.TestScope.connectedRepository(
@@ -444,7 +600,7 @@ private class InwiFirmwareTransport : RouterHttpTransport {
 
     private val reads = listOf(104, 232, 233, 113, 1000, 1001, 1002, 1003, 1005, 1008, 1009, 133, 2, 211, 256, 417, 168, 204, 160, 161, 12)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "GET")) }
-    private val writes = listOf(100, 101, 6, 256, 168, 160, 161, 222, 12, 13, 14)
+    private val writes = listOf(100, 101, 6, 256, 168, 160, 161, 222, 12, 13, 14, 2, 211)
         .associateBy { checkNotNull(CommandIds.INWI_S200_V8.idFor(it, "POST")) }
     val knownIds = reads.keys + writes.keys
     private var activeSid = ""
@@ -462,6 +618,28 @@ private class InwiFirmwareTransport : RouterHttpTransport {
     var rejectReboot = false
     val cellLockSaves = mutableListOf<JsonObject>()
     val bandLockSaves = mutableListOf<JsonObject>()
+
+    var shared = false
+    var missingWifiField: String? = null
+    var clientMode = false
+    var ignoreWifiSaves = false
+    var wifiReadError: String? = null
+    val wifiSaves = mutableListOf<JsonObject>()
+    private var wifiOwner = 211
+    private val wifiPages = mapOf(
+        2 to mutableMapOf(
+            "wifiOpen" to "1", "wifiIsolate" to "0", "broadcast" to "1", "authenticationType" to "5",
+            "ssid" to Base64Codec.encode("Home 2.4"), "key" to Base64Codec.encode("low-password"),
+        ),
+        211 to mutableMapOf(
+            "wifiOpen" to "1", "broadcast" to "1", "authenticationType" to "5",
+            "ssid" to Base64Codec.encode("Home 5"), "key" to Base64Codec.encode("high-password"),
+        ),
+    )
+
+    fun ownerIs5GHz(value: Boolean) {
+        wifiOwner = if (value) 211 else 2
+    }
 
     override suspend fun post(url: String, body: String, timeoutMs: Long): HttpResponse {
         val request = Json.parseToJsonElement(body).jsonObject
@@ -501,7 +679,7 @@ private class InwiFirmwareTransport : RouterHttpTransport {
             1000 -> ok(fixture("clients-1000"))
             1001 -> ok(fixture("system-1001"))
             1002 -> ok(fixture("signal-1002-nsa"))
-            1003 -> ok(fixture("wifi-1003"))
+            1003 -> ok("""{"cmd":1003,"success":true,"wlan5g_preferred":"${if (wifiOwner == 2) "1" else "0"}","wifi_ssid_forbid":"&"}""")
             1005 -> ok(fixture("status-1005").replaceFirst("{", """{"dialMode":"$dialMode","""))
             222 -> {
                 if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":222,"success":false,"message":"token error"}""")
@@ -548,10 +726,31 @@ private class InwiFirmwareTransport : RouterHttpTransport {
             }
             1009 -> ok(fixture("neighbours-1004"))
             133 -> ok("""{"cmd":133,"success":true}""")
-            2 -> ok(fixture("wifi-2"))
-            211 -> ok(fixture("wifi-211"))
+            2, 211 -> if (method == "POST") saveWifi(cmd, request) else readWifi(cmd, request)
             else -> ok("""{"cmd":$cmd,"success":false,"message":"NO_AUTH"}""")
         }
+    }
+
+    /** The password is only Base64 when the request asks for it. */
+    private fun readWifi(cmd: Int, request: JsonObject): HttpResponse {
+        wifiReadError?.let { return ok("""{"cmd":$cmd,"success":false,"message":"$it"}""") }
+        val fields = wifiPages.getValue(cmd).toMutableMap()
+        if (request.str("base64_key") != "1") fields["key"] = Base64Codec.decodeToString(fields.getValue("key"))
+        fields["wifiSames"] = if (shared) "1" else "0"
+        fields["wifiMode"] = if (clientMode) "1" else "0"
+        missingWifiField?.let { fields.remove(it) }
+        return ok(JsonObject(fields.mapValues { JsonPrimitive(it.value) } + ("success" to JsonPrimitive(true)) + ("cmd" to JsonPrimitive(cmd))).toString())
+    }
+
+    private fun saveWifi(cmd: Int, request: JsonObject): HttpResponse {
+        if (request.str("token") != WRITE_TOKEN) return ok("""{"cmd":$cmd,"success":false,"message":"token error"}""")
+        wifiSaves += request
+        if (ignoreWifiSaves) return ok("""{"cmd":$cmd,"success":true}""")
+        if (shared && cmd != wifiOwner) return ok("""{"cmd":$cmd,"success":false,"message":"shared"}""")
+        val page = wifiPages.getValue(cmd)
+        page.keys.toList().forEach { field -> page[field] = request.str(field) }
+        if (cmd == wifiOwner) shared = request.str("wifiSames") == "1"
+        return ok("""{"cmd":$cmd,"success":true}""")
     }
 
     /** A real router's reply (firmware 8.1.23), with the last saved lock. */

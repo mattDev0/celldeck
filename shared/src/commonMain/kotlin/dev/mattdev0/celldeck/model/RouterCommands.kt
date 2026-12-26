@@ -79,6 +79,9 @@ class CommandIds(
                 12 to "ee71744e-50b4-4d2a-9c2d-0c4c7b968fc5",
                 13 to "807b5715-0d22-4ee5-a564-60fe4b823543",
                 14 to "00ed1003-91d6-4877-aa38-22b1c99eaeca",
+                // Per-band Wi-Fi settings (subcmd 0): 2.4 GHz and 5 GHz.
+                2 to "79e44d29-789a-47d5-ab6a-692f43841fc9",
+                211 to "bd9f2e03-1fc4-4b7c-bcda-8bfb6550aa88",
             ),
         )
     }

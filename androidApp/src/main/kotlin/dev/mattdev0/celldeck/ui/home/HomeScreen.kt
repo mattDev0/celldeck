@@ -859,7 +859,16 @@ private fun WifiSheet(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    CircularProgressIndicator()
+                    val loadError = wifiState.loadError
+                    if (loadError == null) {
+                        CircularProgressIndicator()
+                    } else {
+                        Text(
+                            "Couldn't load Wi-Fi settings: $loadError",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     TextButton(onClick = {
                         clearResult()
                         onReload()
@@ -892,7 +901,10 @@ private fun WifiSheet(
             WifiBandEditor(
                 band = band,
                 busy = busy,
-                shared = verifiesSave && band.wifiSames == "1",
+                shared = verifiesSave && band.sharesNetwork,
+                canChangeSharing = wifiState.canChangeSharing(band),
+                canSwitchRadio = wifiState.canSwitchRadio(band),
+                bothBandsOn = wifiState.bothBandsOn,
                 saveResult = saveResult?.takeIf { verifiesSave || it.isFailure },
                 onEdit = ::clearResult,
             ) { config ->
@@ -909,6 +921,9 @@ private fun WifiBandEditor(
     band: WifiBandConfig,
     busy: Boolean,
     shared: Boolean,
+    canChangeSharing: Boolean,
+    canSwitchRadio: Boolean,
+    bothBandsOn: Boolean,
     saveResult: Result<Unit>?,
     onEdit: () -> Unit,
     onSave: (WifiBandConfig) -> Unit,
@@ -919,6 +934,7 @@ private fun WifiBandEditor(
     var ssid by remember(band) { mutableStateOf(band.ssid) }
     val passwordState = remember(band) { TextFieldState(band.password) }
     var broadcast by remember(band) { mutableStateOf(band.broadcastSsid) }
+    var sharing by remember(band) { mutableStateOf(band.sharesNetwork) }
     var showPassword by remember { mutableStateOf(false) }
     var confirmSave by remember { mutableStateOf(false) }
 
@@ -927,6 +943,7 @@ private fun WifiBandEditor(
         ssid = if (ssid == band.ssid) ssid else ssid.trim(),
         password = passwordState.text.toString(),
         broadcastSsid = broadcast,
+        wifiSames = if (sharing == band.sharesNetwork) band.wifiSames else if (sharing) "1" else "0",
     )
     val ssidError = InputRules.ssidError(edited.ssid)
     val passwordError = InputRules.wifiPasswordError(edited.authType, edited.password)
@@ -942,7 +959,7 @@ private fun WifiBandEditor(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("$bandLabel network", style = MaterialTheme.typography.titleMedium)
-            Switch(checked = radioOn, onCheckedChange = { radioOn = it }, enabled = !busy)
+            Switch(checked = radioOn, onCheckedChange = { radioOn = it }, enabled = !busy && canSwitchRadio)
         }
         OutlinedTextField(
             value = ssid,
@@ -978,6 +995,31 @@ private fun WifiBandEditor(
         ) {
             Text("Broadcast network name", style = MaterialTheme.typography.bodyMedium)
             Switch(checked = broadcast, onCheckedChange = { broadcast = it }, enabled = !busy)
+        }
+        if (canChangeSharing) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Same network for both bands", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        when {
+                            band.sharesNetwork -> "Turn this off and save to switch 2.4 GHz or 5 GHz on or off."
+                            bothBandsOn -> "Devices choose between 2.4 GHz and 5 GHz by themselves."
+                            else -> "Turn on both bands to use this."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = sharing,
+                    onCheckedChange = { sharing = it },
+                    enabled = !busy && (band.sharesNetwork || bothBandsOn),
+                )
+            }
         }
         Button(
             onClick = { confirmSave = true },
@@ -1033,9 +1075,14 @@ private fun WifiBandEditor(
     if (confirmSave) {
         val turningOff = band.enabled && !edited.enabled
         val credentialsChanged = edited.ssid != band.ssid || edited.password != band.password
+        val sharingChanged = edited.sharesNetwork != band.sharesNetwork
         ConfirmDialog(
             title = if (turningOff) "Turn off $bandLabel Wi-Fi?" else "Apply Wi-Fi changes?",
             message = when {
+                sharingChanged && edited.sharesNetwork ->
+                    "Both bands will use this network's name and password. Wi-Fi restarts, and devices on the other band must rejoin."
+                sharingChanged ->
+                    "2.4 GHz and 5 GHz become separate networks. Wi-Fi restarts, and some devices may need to rejoin."
                 turningOff && shared && credentialsChanged ->
                     "This turns off $bandLabel Wi-Fi and disconnects its devices, possibly including this phone. Devices on the other band must rejoin with the new name or password."
                 turningOff && shared && broadcast != band.broadcastSsid ->
